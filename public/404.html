@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#000000" />
+    <title>Personal Finance &amp; Life Notes</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        min-height: 100%;
+        background-color: #000000;
+        color: #f5f5f7;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI',
+          sans-serif;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .box {
+        text-align: center;
+        padding: 24px;
+      }
+      a {
+        color: #e8cc6f;
+        font-weight: 700;
+        text-decoration: none;
+      }
+    </style>
+    <script>
+      (function () {
+        var base = '/personal-finance/';
+        var pathname = window.location.pathname || base;
+        var hasExtension = /\.[a-zA-Z0-9]+$/.test(pathname);
+        if (pathname.indexOf(base) === 0 && !hasExtension) {
+          try {
+            sessionStorage.setItem(
+              'pfn_spa_redirect',
+              pathname + window.location.search + window.location.hash,
+            );
+          } catch (e) {}
+          window.location.replace(base);
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div class="box">
+      <p>กำลังนำทางไปยังแอป...</p>
+      <p><a href="/personal-finance/">เปิด Personal Finance &amp; Life Notes</a></p>
+    </div>
+  </body>
+</html>
