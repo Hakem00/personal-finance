@@ -4,6 +4,8 @@ import * as SplashScreen from 'expo-splash-screen';
 import { useEffect } from 'react';
 import 'react-native-reanimated';
 
+import { PinGate } from '../src/components/PinGate';
+
 export {
   // Catch any errors thrown by the Layout component.
   ErrorBoundary,
@@ -55,14 +57,16 @@ export default function RootLayout() {
 function RootLayoutNav() {
   return (
     <ThemeProvider value={APP_DARK_THEME}>
-      <Stack
-        screenOptions={{
-          contentStyle: { backgroundColor: '#000000' },
-        }}
-      >
-        <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
-        <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
-      </Stack>
+      <PinGate>
+        <Stack
+          screenOptions={{
+            contentStyle: { backgroundColor: '#000000' },
+          }}
+        >
+          <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
+          <Stack.Screen name="modal" options={{ presentation: 'modal' }} />
+        </Stack>
+      </PinGate>
     </ThemeProvider>
   );
 }

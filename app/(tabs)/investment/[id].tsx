@@ -27,7 +27,10 @@ import {
   type InvestmentSummary,
 } from '../../../src/services/investments';
 
-import { getInvestmentTypeConfig } from '../../../src/constants/investment-types';
+import {
+  getInvestmentTypeConfig,
+  getLendingInterestDisplayInfo,
+} from '../../../src/constants/investment-types';
 
 import type { Investment } from '../../../src/db/repositories/investments';
 import type { InvestmentContribution } from '../../../src/db/repositories/investment-contributions';
@@ -617,11 +620,29 @@ export default function InvestmentDetailScreen() {
       value: investment.collateral,
     });
   }
-  if (cfg.showInterest && investment.interestRate !== null) {
-    metaEntries.push({
-      label: cfg.interestRateLabel,
-      value: `${investment.interestRate}%${investment.interestMethod ? ` (${investment.interestMethod})` : ''}`,
-    });
+  const lendingInfo =
+    investment.type === 'lending'
+      ? getLendingInterestDisplayInfo(
+          investment.interestRate,
+          investment.interestMethod,
+          summary.totalInvested,
+        )
+      : null;
+
+  if (cfg.showInterest) {
+    if (lendingInfo) {
+      if (lendingInfo.value) {
+        metaEntries.push({
+          label: lendingInfo.label,
+          value: lendingInfo.value,
+        });
+      }
+    } else if (investment.interestRate !== null) {
+      metaEntries.push({
+        label: cfg.interestRateLabel,
+        value: `${investment.interestRate}%${investment.interestMethod ? ` (${investment.interestMethod})` : ''}`,
+      });
+    }
   }
   if (cfg.showDueAt && investment.dueAt) {
     metaEntries.push({
@@ -1045,6 +1066,55 @@ export default function InvestmentDetailScreen() {
                 keyboardType="decimal-pad"
                 style={styles.input}
               />
+
+              {lendingInfo &&
+                (lendingInfo.mode === 'none' ||
+                  (lendingInfo.mode === 'fixed_amount' &&
+                    lendingInfo.fixedRepaymentBaht !== null)) && (
+                  <View style={styles.repaymentShortcutRow}>
+                    {lendingInfo.mode === 'none' &&
+                      parsePositiveMoney(contribAmount) !== null && (
+                        <Pressable
+                          onPress={() => {
+                            const p = parsePositiveMoney(contribAmount);
+                            if (p !== null) {
+                              setContribSaleAmount((p / 100).toFixed(2));
+                            }
+                          }}
+                          style={styles.repaymentShortcutChip}
+                        >
+                          <Text style={styles.repaymentShortcutText}>
+                            ใส่ยอดคืนตามเงินต้น (฿
+                            {formatMoney(parsePositiveMoney(contribAmount)!)})
+                          </Text>
+                        </Pressable>
+                      )}
+
+                    {lendingInfo.mode === 'fixed_amount' &&
+                      lendingInfo.fixedRepaymentBaht !== null && (
+                        <Pressable
+                          onPress={() =>
+                            setContribSaleAmount(
+                              lendingInfo.fixedRepaymentBaht!.toFixed(2),
+                            )
+                          }
+                          style={styles.repaymentShortcutChip}
+                        >
+                          <Text style={styles.repaymentShortcutText}>
+                            ใส่ยอดจ่ายคืนที่กำหนด (฿
+                            {lendingInfo.fixedRepaymentBaht.toLocaleString(
+                              'th-TH',
+                              {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              },
+                            )}
+                            )
+                          </Text>
+                        </Pressable>
+                      )}
+                  </View>
+                )}
 
               <Text style={styles.label}>{cfg.contributionExpensesLabel}</Text>
               <TextInput
@@ -1634,6 +1704,25 @@ const styles = StyleSheet.create({
   noteInput: {
     minHeight: 76,
     textAlignVertical: 'top',
+  },
+  repaymentShortcutRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 8,
+  },
+  repaymentShortcutChip: {
+    backgroundColor: 'rgba(212, 175, 55, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.35)',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  repaymentShortcutText: {
+    color: COLORS.gold,
+    fontSize: 11,
+    fontWeight: '700',
   },
   dateLabelRow: {
     flexDirection: 'row',

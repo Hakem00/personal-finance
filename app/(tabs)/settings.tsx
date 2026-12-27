@@ -3,6 +3,7 @@ import { router, useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -12,6 +13,20 @@ import {
   TextInput,
   View,
 } from 'react-native';
+
+import { usePinGate } from '../../src/components/PinGate';
+import { PinPad } from '../../src/components/PinPad';
+import {
+  changePinLock,
+  disablePinLock,
+  enablePinLock,
+  PIN_AUTO_LOCK_OPTIONS,
+  PIN_LENGTH,
+  regenerateRecoveryCode,
+  updatePinAutoLockMinutes,
+  verifyPin,
+  type PinAutoLockMinutes,
+} from '../../src/services/pin-lock';
 
 import {
   DEFAULT_APP_SETTINGS,
@@ -66,7 +81,20 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+type PinModalStep =
+  | 'closed'
+  | 'setup_enter'
+  | 'setup_confirm'
+  | 'change_verify'
+  | 'change_enter'
+  | 'change_confirm'
+  | 'disable_verify'
+  | 'recovery_verify'
+  | 'show_recovery';
+
 export default function SettingsScreen() {
+  const { pinState, lockNow, refreshPinState } = usePinGate();
+
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [profileNameInput, setProfileNameInput] = useState(
     DEFAULT_APP_SETTINGS.profileName,
@@ -81,6 +109,16 @@ export default function SettingsScreen() {
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [resetModalVisible, setResetModalVisible] = useState(false);
+
+  // PIN modal states
+  const [pinStep, setPinStep] = useState<PinModalStep>('closed');
+  const [pinInput, setPinInput] = useState('');
+  const [pinTempFirst, setPinTempFirst] = useState('');
+  const [pinCurrentVerified, setPinCurrentVerified] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [generatedRecoveryCode, setGeneratedRecoveryCode] = useState('');
+  const [recoveryCopied, setRecoveryCopied] = useState(false);
 
   const hasLoadedOnceRef = useRef(false);
 
@@ -97,6 +135,7 @@ export default function SettingsScreen() {
       const [loadedSettings, loadedStorage] = await Promise.all([
         getAppSettings(),
         getStorageOverview(),
+        refreshPinState(),
       ]);
 
       setSettings(loadedSettings);
@@ -149,6 +188,187 @@ export default function SettingsScreen() {
   async function handleSaveProfileName() {
     const clean = profileNameInput.trim() || DEFAULT_APP_SETTINGS.profileName;
     await applySettingUpdate({ profileName: clean }, 'บันทึกชื่อสมุดบัญชีแล้ว');
+  }
+
+  function openPinFlow(step: PinModalStep) {
+    setPinStep(step);
+    setPinInput('');
+    setPinTempFirst('');
+    setPinCurrentVerified('');
+    setPinError(null);
+    setPinBusy(false);
+    setGeneratedRecoveryCode('');
+    setRecoveryCopied(false);
+  }
+
+  function closePinFlow() {
+    if (pinBusy) return;
+    setPinStep('closed');
+    setPinInput('');
+    setPinTempFirst('');
+    setPinCurrentVerified('');
+    setPinError(null);
+    setGeneratedRecoveryCode('');
+    setRecoveryCopied(false);
+  }
+
+  async function handleChangeAutoLock(minutes: PinAutoLockMinutes) {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+
+    try {
+      await updatePinAutoLockMinutes(minutes);
+      await refreshPinState();
+      setStatusMessage('บันทึกระยะเวลาล็อกอัตโนมัติแล้ว');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถบันทึกระยะเวลาล็อกอัตโนมัติได้',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCopyRecoveryCode() {
+    if (!generatedRecoveryCode) return;
+    if (
+      Platform.OS === 'web' &&
+      typeof navigator !== 'undefined' &&
+      navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function'
+    ) {
+      try {
+        await navigator.clipboard.writeText(generatedRecoveryCode);
+        setRecoveryCopied(true);
+      } catch {
+        setRecoveryCopied(false);
+      }
+    }
+  }
+
+  function handlePinModalInputChange(nextVal: string) {
+    if (pinBusy) return;
+    setPinInput(nextVal);
+    if (pinError) setPinError(null);
+
+    if (nextVal.length !== PIN_LENGTH) return;
+
+    setPinBusy(true);
+    setTimeout(() => {
+      void (async () => {
+        try {
+          if (pinStep === 'setup_enter') {
+            setPinTempFirst(nextVal);
+            setPinInput('');
+            setPinStep('setup_confirm');
+          } else if (pinStep === 'setup_confirm') {
+            if (nextVal !== pinTempFirst) {
+              setPinInput('');
+              setPinError('รหัส PIN ทั้งสองครั้งไม่ตรงกัน กรุณากรอกยืนยันใหม่');
+              return;
+            }
+            const res = await enablePinLock(nextVal, pinState.autoLockMinutes);
+            await refreshPinState();
+            setGeneratedRecoveryCode(res.recoveryCode);
+            setPinInput('');
+            setPinStep('show_recovery');
+            setStatusMessage('เปิดใช้งานรหัส PIN 6 หลักเรียบร้อยแล้ว');
+          } else if (pinStep === 'change_verify') {
+            const check = await verifyPin(nextVal);
+            if (!check.success) {
+              setPinInput('');
+              setPinError(check.error ?? 'รหัส PIN ปัจจุบันไม่ถูกต้อง');
+              return;
+            }
+            setPinCurrentVerified(nextVal);
+            setPinInput('');
+            setPinStep('change_enter');
+          } else if (pinStep === 'change_enter') {
+            setPinTempFirst(nextVal);
+            setPinInput('');
+            setPinStep('change_confirm');
+          } else if (pinStep === 'change_confirm') {
+            if (nextVal !== pinTempFirst) {
+              setPinInput('');
+              setPinError('รหัส PIN ใหม่ไม่ตรงกัน กรุณากรอกยืนยันใหม่');
+              return;
+            }
+            await changePinLock(pinCurrentVerified, nextVal);
+            await refreshPinState();
+            setPinStep('closed');
+            setPinInput('');
+            setStatusMessage('เปลี่ยนรหัส PIN เรียบร้อยแล้ว');
+          } else if (pinStep === 'disable_verify') {
+            await disablePinLock(nextVal);
+            await refreshPinState();
+            setPinStep('closed');
+            setPinInput('');
+            setStatusMessage('ปิดใช้งานรหัส PIN แล้ว');
+          } else if (pinStep === 'recovery_verify') {
+            const code = await regenerateRecoveryCode(nextVal);
+            await refreshPinState();
+            setGeneratedRecoveryCode(code);
+            setPinInput('');
+            setPinStep('show_recovery');
+            setStatusMessage('สร้างรหัสกู้คืนฉุกเฉินชุดใหม่แล้ว');
+          }
+        } catch (err) {
+          setPinInput('');
+          setPinError(
+            err instanceof Error
+              ? err.message
+              : 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่',
+          );
+        } finally {
+          setPinBusy(false);
+        }
+      })();
+    }, 30);
+  }
+
+  function getPinModalMeta(): { title: string; subtitle: string } {
+    switch (pinStep) {
+      case 'setup_enter':
+        return {
+          title: 'ตั้งรหัส PIN 6 หลัก',
+          subtitle: 'กำหนดตัวเลข 6 หลักสำหรับปลดล็อกแอป',
+        };
+      case 'setup_confirm':
+        return {
+          title: 'ยืนยันรหัส PIN อีกครั้ง',
+          subtitle: 'กรอกรหัส PIN 6 หลักเดิมซ้ำเพื่อยืนยัน',
+        };
+      case 'change_verify':
+        return {
+          title: 'กรอกรหัส PIN ปัจจุบัน',
+          subtitle: 'ยืนยันตัวตนก่อนเปลี่ยนเป็นรหัส PIN ใหม่',
+        };
+      case 'change_enter':
+        return {
+          title: 'ตั้งรหัส PIN ใหม่',
+          subtitle: 'กรอกตัวเลข 6 หลักใหม่ที่ต้องการใช้งาน',
+        };
+      case 'change_confirm':
+        return {
+          title: 'ยืนยันรหัส PIN ใหม่',
+          subtitle: 'กรอกรหัส PIN ใหม่ซ้ำอีกครั้งเพื่อยืนยัน',
+        };
+      case 'disable_verify':
+        return {
+          title: 'ปิดใช้งานรหัส PIN',
+          subtitle: 'กรอกรหัส PIN ปัจจุบันเพื่อยืนยันการปิดล็อก',
+        };
+      case 'recovery_verify':
+        return {
+          title: 'สร้างรหัสกู้คืนฉุกเฉินใหม่',
+          subtitle: 'กรอกรหัส PIN ปัจจุบันเพื่อออกรหัสกู้คืนชุดใหม่ (รหัสเก่าจะถูกยกเลิก)',
+        };
+      default:
+        return { title: '', subtitle: '' };
+    }
   }
 
   async function handleConfirmReset() {
@@ -223,6 +443,113 @@ export default function SettingsScreen() {
           />
         ) : (
           <>
+            {/* Section 0: PIN Lock Security */}
+            <Text style={styles.sectionTitle}>ความปลอดภัยและรหัส PIN</Text>
+            <View style={styles.card}>
+              <View style={styles.pinHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.toggleTitle}>ล็อกแอปด้วยรหัส PIN 6 หลัก</Text>
+                  <Text style={styles.toggleDesc}>
+                    ป้องกันผู้ที่หยิบเครื่องไปเปิดดูข้อมูลการเงินและโน้ตส่วนตัว เข้ารหัสแบบ Salted SHA-256 ภายในอุปกรณ์เท่านั้น
+                  </Text>
+                </View>
+
+                <View
+                  style={[
+                    styles.pinStatusBadge,
+                    pinState.enabled
+                      ? styles.pinStatusBadgeOn
+                      : styles.pinStatusBadgeOff,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.pinStatusBadgeText,
+                      { color: pinState.enabled ? COLORS.green : COLORS.muted },
+                    ]}
+                  >
+                    {pinState.enabled ? 'เปิดใช้งาน' : 'ปิดอยู่'}
+                  </Text>
+                </View>
+              </View>
+
+              {!pinState.enabled ? (
+                <Pressable
+                  onPress={() => openPinFlow('setup_enter')}
+                  style={styles.pinPrimaryButton}
+                >
+                  <Text style={styles.pinPrimaryButtonText}>
+                    🔒 ตั้งรหัส PIN 6 หลัก
+                  </Text>
+                </Pressable>
+              ) : (
+                <>
+                  <View style={styles.divider} />
+
+                  <Text style={styles.fieldLabel}>ล็อกอัตโนมัติเมื่อสลับหน้าจอ</Text>
+                  <View style={styles.chipRow}>
+                    {PIN_AUTO_LOCK_OPTIONS.map((opt) => {
+                      const active = pinState.autoLockMinutes === opt.value;
+                      return (
+                        <Pressable
+                          key={opt.value}
+                          onPress={() => void handleChangeAutoLock(opt.value)}
+                          style={[styles.chip, active && styles.chipActive]}
+                        >
+                          <Text
+                            style={[
+                              styles.chipText,
+                              active && styles.chipTextActive,
+                            ]}
+                          >
+                            {opt.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+
+                  <View style={styles.pinActionsRow}>
+                    <Pressable
+                      onPress={lockNow}
+                      style={styles.pinActionGold}
+                    >
+                      <Text style={styles.pinActionGoldText}>
+                        🔒 ล็อกแอปทันที
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => openPinFlow('change_verify')}
+                      style={styles.pinActionOutline}
+                    >
+                      <Text style={styles.pinActionOutlineText}>
+                        เปลี่ยน PIN
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => openPinFlow('recovery_verify')}
+                      style={styles.pinActionOutline}
+                    >
+                      <Text style={styles.pinActionOutlineText}>
+                        ออกรหัสกู้คืนใหม่
+                      </Text>
+                    </Pressable>
+
+                    <Pressable
+                      onPress={() => openPinFlow('disable_verify')}
+                      style={styles.pinActionDanger}
+                    >
+                      <Text style={styles.pinActionDangerText}>
+                        ปิดรหัส PIN
+                      </Text>
+                    </Pressable>
+                  </View>
+                </>
+              )}
+            </View>
+
             {/* Section 1: Display & Privacy */}
             <Text style={styles.sectionTitle}>การแสดงผลและความเป็นส่วนตัว</Text>
             <View style={styles.card}>
@@ -516,6 +843,95 @@ export default function SettingsScreen() {
           </>
         )}
       </ScrollView>
+
+      {/* PIN Management & Recovery Code Modal */}
+      <Modal
+        visible={pinStep !== 'closed'}
+        transparent
+        animationType="fade"
+        onRequestClose={closePinFlow}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.pinModalCard}>
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              {pinStep === 'show_recovery' ? (
+                <View style={styles.recoveryModalBody}>
+                  <Text style={styles.pinModalEyebrow}>RECOVERY CODE</Text>
+                  <Text style={styles.pinModalTitle}>
+                    เก็บรหัสกู้คืนฉุกเฉินนี้ไว้ให้ดี
+                  </Text>
+                  <Text style={styles.pinModalSubtitle}>
+                    เนื่องจากแอปนี้ไม่มีเซิร์ฟเวอร์และไม่มีอีเมลรีเซ็ต หากคุณลืมรหัส PIN ในอนาคต ให้ใช้รหัสนี้ปลดล็อกโดยข้อมูลไม่หาย (แสดงเพียงครั้งเดียว)
+                  </Text>
+
+                  <View style={styles.recoveryCodeBox}>
+                    <Text selectable style={styles.recoveryCodeText}>
+                      {generatedRecoveryCode}
+                    </Text>
+                  </View>
+
+                  {Platform.OS === 'web' && (
+                    <Pressable
+                      onPress={() => void handleCopyRecoveryCode()}
+                      style={styles.copyRecoveryButton}
+                    >
+                      <Text style={styles.copyRecoveryButtonText}>
+                        {recoveryCopied
+                          ? '✓ คัดลอกรหัสกู้คืนแล้ว'
+                          : 'คัดลอกรหัสกู้คืน'}
+                      </Text>
+                    </Pressable>
+                  )}
+
+                  <Pressable
+                    onPress={closePinFlow}
+                    style={styles.pinPrimaryButton}
+                  >
+                    <Text style={styles.pinPrimaryButtonText}>
+                      จดเก็บเรียบร้อยแล้ว · ปิดหน้าต่าง
+                    </Text>
+                  </Pressable>
+                </View>
+              ) : (
+                <View style={styles.pinModalBody}>
+                  <View style={styles.pinModalHeader}>
+                    <Text style={styles.pinModalEyebrow}>PIN SECURITY</Text>
+                    <Pressable onPress={closePinFlow} disabled={pinBusy}>
+                      <Text style={styles.pinCloseText}>✕</Text>
+                    </Pressable>
+                  </View>
+
+                  <Text style={styles.pinModalTitle}>
+                    {getPinModalMeta().title}
+                  </Text>
+                  <Text style={styles.pinModalSubtitle}>
+                    {getPinModalMeta().subtitle}
+                  </Text>
+
+                  <PinPad
+                    value={pinInput}
+                    onChange={handlePinModalInputChange}
+                    disabled={pinBusy}
+                    errorText={pinError}
+                    active={pinStep !== 'closed'}
+                  />
+
+                  <Pressable
+                    onPress={closePinFlow}
+                    disabled={pinBusy}
+                    style={styles.pinCancelLink}
+                  >
+                    <Text style={styles.pinCancelLinkText}>ยกเลิก</Text>
+                  </Pressable>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
 
       {/* Reset Confirm Modal */}
       <Modal
@@ -928,5 +1344,181 @@ const styles = StyleSheet.create({
   confirmResetText: {
     color: '#FFFFFF',
     fontWeight: '700',
+  },
+  // PIN Security Section & Modal
+  pinHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  pinStatusBadge: {
+    borderRadius: 999,
+    borderWidth: 1,
+    paddingHorizontal: 11,
+    paddingVertical: 4,
+  },
+  pinStatusBadgeOn: {
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
+    borderColor: 'rgba(52, 211, 153, 0.35)',
+  },
+  pinStatusBadgeOff: {
+    backgroundColor: COLORS.input,
+    borderColor: COLORS.border,
+  },
+  pinStatusBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  pinPrimaryButton: {
+    marginTop: 16,
+    backgroundColor: COLORS.gold,
+    borderRadius: 999,
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '100%',
+  },
+  pinPrimaryButtonText: {
+    color: '#000000',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  pinActionsRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginTop: 16,
+  },
+  pinActionGold: {
+    backgroundColor: COLORS.gold,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  pinActionGoldText: {
+    color: '#000000',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pinActionOutline: {
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  pinActionOutlineText: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  pinActionDanger: {
+    backgroundColor: '#160A0D',
+    borderWidth: 1,
+    borderColor: 'rgba(244, 63, 94, 0.35)',
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+  },
+  pinActionDangerText: {
+    color: COLORS.red,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  pinModalCard: {
+    width: '100%',
+    maxWidth: 400,
+    maxHeight: '92%',
+    backgroundColor: '#0D0D11',
+    borderRadius: 24,
+    padding: 22,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.08)',
+  },
+  pinModalBody: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  pinModalHeader: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 8,
+  },
+  pinModalEyebrow: {
+    color: COLORS.gold,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 2.2,
+  },
+  pinCloseText: {
+    color: COLORS.muted,
+    fontSize: 18,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  pinModalTitle: {
+    color: COLORS.text,
+    fontSize: 20,
+    fontWeight: '700',
+    textAlign: 'center',
+    marginTop: 4,
+  },
+  pinModalSubtitle: {
+    color: COLORS.muted,
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 6,
+    marginBottom: 18,
+    lineHeight: 19,
+  },
+  pinCancelLink: {
+    marginTop: 18,
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+  },
+  pinCancelLinkText: {
+    color: COLORS.muted,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  recoveryModalBody: {
+    alignItems: 'center',
+    width: '100%',
+  },
+  recoveryCodeBox: {
+    width: '100%',
+    backgroundColor: '#060608',
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.42)',
+    borderRadius: 16,
+    paddingVertical: 18,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  recoveryCodeText: {
+    color: COLORS.gold,
+    fontSize: 22,
+    fontWeight: '700',
+    letterSpacing: 2.5,
+  },
+  copyRecoveryButton: {
+    width: '100%',
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  copyRecoveryButtonText: {
+    color: COLORS.text,
+    fontSize: 12,
+    fontWeight: '600',
   },
 });

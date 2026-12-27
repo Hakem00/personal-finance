@@ -24,8 +24,14 @@ import {
 } from '../../src/services/investments';
 
 import {
+  detectLendingInterestMode,
   getInvestmentTypeConfig,
+  getLendingInterestDisplayInfo,
   INVESTMENT_TYPE_LIST,
+  LENDING_INTEREST_METHOD_FIXED,
+  LENDING_INTEREST_METHOD_NONE,
+  LENDING_INTEREST_MODE_OPTIONS,
+  type LendingInterestMode,
 } from '../../src/constants/investment-types';
 
 import type { InvestmentType } from '../../src/db/schema';
@@ -165,6 +171,9 @@ export default function InvestmentsScreen() {
   const [initialDate, setInitialDate] = useState(getToday());
   const [counterparty, setCounterparty] = useState('');
   const [collateral, setCollateral] = useState('');
+  const [lendingMode, setLendingMode] =
+    useState<LendingInterestMode>('percent');
+  const [fixedRepaymentAmount, setFixedRepaymentAmount] = useState('');
   const [interestRate, setInterestRate] = useState('');
   const [interestMethod, setInterestMethod] = useState('');
   const [dueAt, setDueAt] = useState('');
@@ -256,6 +265,8 @@ export default function InvestmentsScreen() {
     setInitialDate(getToday());
     setCounterparty('');
     setCollateral('');
+    setLendingMode('percent');
+    setFixedRepaymentAmount('');
     setInterestRate('');
     setInterestMethod('');
     setDueAt('');
@@ -291,12 +302,46 @@ export default function InvestmentsScreen() {
     setInitialDate(getToday());
     setCounterparty(item.counterparty ?? '');
     setCollateral(item.collateral ?? '');
-    setInterestRate(
-      item.interestRate !== null && item.interestRate !== undefined
-        ? String(item.interestRate)
-        : '',
-    );
-    setInterestMethod(item.interestMethod ?? '');
+
+    if (item.type === 'lending') {
+      const detectedMode = detectLendingInterestMode(
+        item.interestMethod,
+        item.interestRate,
+      );
+      setLendingMode(detectedMode);
+
+      if (detectedMode === 'fixed_amount') {
+        setFixedRepaymentAmount(
+          item.interestRate !== null && item.interestRate !== undefined
+            ? String(item.interestRate)
+            : '',
+        );
+        setInterestRate('');
+        setInterestMethod('');
+      } else if (detectedMode === 'none') {
+        setFixedRepaymentAmount('');
+        setInterestRate('');
+        setInterestMethod('');
+      } else {
+        setFixedRepaymentAmount('');
+        setInterestRate(
+          item.interestRate !== null && item.interestRate !== undefined
+            ? String(item.interestRate)
+            : '',
+        );
+        setInterestMethod(item.interestMethod ?? '');
+      }
+    } else {
+      setLendingMode('percent');
+      setFixedRepaymentAmount('');
+      setInterestRate(
+        item.interestRate !== null && item.interestRate !== undefined
+          ? String(item.interestRate)
+          : '',
+      );
+      setInterestMethod(item.interestMethod ?? '');
+    }
+
     setDueAt(toDateInput(item.dueAt));
     setDetails(item.details ?? '');
     setNote(item.note ?? '');
@@ -321,8 +366,13 @@ export default function InvestmentsScreen() {
     }
     if (!nextCfg.showCollateral) setCollateral('');
     if (!nextCfg.showInterest) {
+      setLendingMode('percent');
+      setFixedRepaymentAmount('');
       setInterestRate('');
       setInterestMethod('');
+    } else if (nextType === 'lending') {
+      setLendingMode('percent');
+      setFixedRepaymentAmount('');
     }
     if (!nextCfg.showDueAt) setDueAt('');
   }
@@ -395,15 +445,59 @@ export default function InvestmentsScreen() {
     }
 
     let parsedInterestRate: number | null = null;
+    let parsedInterestMethod: string | null = null;
+
     if (selectedTypeConfig.showInterest) {
-      const rawRate = interestRate.trim();
-      if (rawRate !== '') {
-        const numericRate = Number(rawRate.replace(/,/g, ''));
-        if (!Number.isFinite(numericRate) || numericRate < 0) {
-          setModalError('อัตราดอกเบี้ยต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
-          return;
+      if (type === 'lending') {
+        if (lendingMode === 'none') {
+          parsedInterestRate = 0;
+          parsedInterestMethod = LENDING_INTEREST_METHOD_NONE;
+        } else if (lendingMode === 'fixed_amount') {
+          const parsedRepaymentSatang =
+            parsePositiveMoney(fixedRepaymentAmount);
+          if (parsedRepaymentSatang === null) {
+            setModalError(
+              'กรุณาระบุยอดที่ต้องการให้จ่ายคืนทั้งหมดให้ถูกต้อง (มากกว่า 0)',
+            );
+            return;
+          }
+
+          if (
+            editingItem === null &&
+            initialAmountSatang !== null &&
+            parsedRepaymentSatang < initialAmountSatang
+          ) {
+            setModalError(
+              'ยอดที่ต้องการให้จ่ายคืนต้องไม่น้อยกว่ายอดเงินต้นที่ปล่อยกู้',
+            );
+            return;
+          }
+
+          parsedInterestRate = parsedRepaymentSatang / 100;
+          parsedInterestMethod = LENDING_INTEREST_METHOD_FIXED;
+        } else {
+          const rawRate = interestRate.trim();
+          if (rawRate !== '') {
+            const numericRate = Number(rawRate.replace(/,/g, ''));
+            if (!Number.isFinite(numericRate) || numericRate < 0) {
+              setModalError('อัตราดอกเบี้ยต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+              return;
+            }
+            parsedInterestRate = numericRate;
+          }
+          parsedInterestMethod = interestMethod.trim() || null;
         }
-        parsedInterestRate = numericRate;
+      } else {
+        const rawRate = interestRate.trim();
+        if (rawRate !== '') {
+          const numericRate = Number(rawRate.replace(/,/g, ''));
+          if (!Number.isFinite(numericRate) || numericRate < 0) {
+            setModalError('อัตราดอกเบี้ยต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+            return;
+          }
+          parsedInterestRate = numericRate;
+        }
+        parsedInterestMethod = interestMethod.trim() || null;
       }
     }
 
@@ -436,7 +530,7 @@ export default function InvestmentsScreen() {
           ? parsedInterestRate
           : null,
         interestMethod: selectedTypeConfig.showInterest
-          ? interestMethod.trim() || null
+          ? parsedInterestMethod
           : null,
         dueAt: selectedTypeConfig.showDueAt ? parsedDueAt : null,
         details: details.trim() || null,
@@ -692,10 +786,21 @@ export default function InvestmentsScreen() {
             if (cfg.showCollateral && item.collateral) {
               metaParts.push(`${cfg.collateralLabel}: ${item.collateral}`);
             }
-            if (cfg.showInterest && item.interestRate !== null) {
-              metaParts.push(
-                `ดอกเบี้ย ${item.interestRate}%${item.interestMethod ? ` (${item.interestMethod})` : ''}`,
-              );
+            if (cfg.showInterest) {
+              if (item.type === 'lending') {
+                const lendingInfo = getLendingInterestDisplayInfo(
+                  item.interestRate,
+                  item.interestMethod,
+                  item.summary.totalInvested,
+                );
+                if (lendingInfo.cardSummary) {
+                  metaParts.push(lendingInfo.cardSummary);
+                }
+              } else if (item.interestRate !== null) {
+                metaParts.push(
+                  `ดอกเบี้ย ${item.interestRate}%${item.interestMethod ? ` (${item.interestMethod})` : ''}`,
+                );
+              }
             }
             if (cfg.showDueAt && item.dueAt) {
               metaParts.push(`${cfg.dueAtLabel}: ${formatDate(item.dueAt)}`);
@@ -1036,65 +1141,183 @@ export default function InvestmentsScreen() {
 
               {selectedTypeConfig.showInterest && (
                 <>
-                  <View style={styles.twoColRow}>
-                    <View style={{ flex: 1 }}>
+                  {type === 'lending' && (
+                    <>
+                      <Text style={styles.fieldLabel}>รูปแบบการคิดผลตอบแทน</Text>
+                      <View style={styles.lendingModeRow}>
+                        {LENDING_INTEREST_MODE_OPTIONS.map((option) => {
+                          const active = lendingMode === option.value;
+                          return (
+                            <Pressable
+                              key={option.value}
+                              onPress={() => {
+                                setLendingMode(option.value);
+                                setModalError(null);
+                              }}
+                              style={[
+                                styles.lendingModeButton,
+                                active && styles.lendingModeButtonActive,
+                              ]}
+                            >
+                              <Text
+                                style={[
+                                  styles.lendingModeText,
+                                  active && styles.lendingModeTextActive,
+                                ]}
+                              >
+                                {option.label}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                      <Text style={styles.typeDescription}>
+                        {
+                          LENDING_INTEREST_MODE_OPTIONS.find(
+                            (o) => o.value === lendingMode,
+                          )?.hint
+                        }
+                      </Text>
+                    </>
+                  )}
+
+                  {(type !== 'lending' || lendingMode === 'percent') && (
+                    <>
+                      <View style={styles.twoColRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fieldLabel}>
+                            {selectedTypeConfig.interestRateLabel}
+                          </Text>
+                          <TextInput
+                            value={interestRate}
+                            onChangeText={setInterestRate}
+                            placeholder={
+                              selectedTypeConfig.interestRatePlaceholder
+                            }
+                            placeholderTextColor={COLORS.muted}
+                            keyboardType="decimal-pad"
+                            style={styles.input}
+                          />
+                        </View>
+
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.fieldLabel}>
+                            {selectedTypeConfig.interestMethodLabel}
+                          </Text>
+                          <TextInput
+                            value={interestMethod}
+                            onChangeText={setInterestMethod}
+                            placeholder={
+                              selectedTypeConfig.interestMethodPlaceholder
+                            }
+                            placeholderTextColor={COLORS.muted}
+                            style={styles.input}
+                          />
+                        </View>
+                      </View>
+
+                      {selectedTypeConfig.interestMethodPresets.length > 0 && (
+                        <View style={styles.presetRow}>
+                          {selectedTypeConfig.interestMethodPresets.map(
+                            (preset) => (
+                              <Pressable
+                                key={preset}
+                                onPress={() => setInterestMethod(preset)}
+                                style={[
+                                  styles.presetChip,
+                                  interestMethod === preset &&
+                                    styles.presetChipActive,
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.presetChipText,
+                                    interestMethod === preset &&
+                                      styles.presetChipTextActive,
+                                  ]}
+                                >
+                                  {preset}
+                                </Text>
+                              </Pressable>
+                            ),
+                          )}
+                        </View>
+                      )}
+                    </>
+                  )}
+
+                  {type === 'lending' && lendingMode === 'none' && (
+                    <View style={styles.lendingSummaryBox}>
+                      <Text style={styles.lendingSummaryTitle}>
+                        ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น)
+                      </Text>
+                      <Text style={styles.lendingSummaryText}>
+                        {(() => {
+                          const baseSatang =
+                            editingItem === null
+                              ? parsePositiveMoney(initialAmount)
+                              : editingItem.summary.totalInvested > 0
+                                ? editingItem.summary.totalInvested
+                                : null;
+
+                          if (baseSatang !== null) {
+                            return `ยอดที่ต้องจ่ายคืนทั้งหมด: ฿${formatMoney(baseSatang)} (ดอกเบี้ย ฿0.00)`;
+                          }
+                          return 'ไม่คิดดอกเบี้ยหรือค่าตอบแทนเพิ่มเติม ผู้กู้คืนเฉพาะเงินต้นตามจำนวนที่ยืม';
+                        })()}
+                      </Text>
+                    </View>
+                  )}
+
+                  {type === 'lending' && lendingMode === 'fixed_amount' && (
+                    <>
                       <Text style={styles.fieldLabel}>
-                        {selectedTypeConfig.interestRateLabel}
+                        ยอดที่ต้องการให้จ่ายคืนทั้งหมด (บาท) *
                       </Text>
                       <TextInput
-                        value={interestRate}
-                        onChangeText={setInterestRate}
-                        placeholder={
-                          selectedTypeConfig.interestRatePlaceholder
-                        }
+                        value={fixedRepaymentAmount}
+                        onChangeText={setFixedRepaymentAmount}
+                        placeholder="เช่น ยืม 10000 ต้องการให้จ่าย 10300 ให้กรอก 10300"
                         placeholderTextColor={COLORS.muted}
                         keyboardType="decimal-pad"
                         style={styles.input}
                       />
-                    </View>
 
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.fieldLabel}>
-                        {selectedTypeConfig.interestMethodLabel}
-                      </Text>
-                      <TextInput
-                        value={interestMethod}
-                        onChangeText={setInterestMethod}
-                        placeholder={
-                          selectedTypeConfig.interestMethodPlaceholder
-                        }
-                        placeholderTextColor={COLORS.muted}
-                        style={styles.input}
-                      />
-                    </View>
-                  </View>
+                      {(() => {
+                        const repaymentSatang =
+                          parsePositiveMoney(fixedRepaymentAmount);
+                        const baseSatang =
+                          editingItem === null
+                            ? parsePositiveMoney(initialAmount)
+                            : editingItem.summary.totalInvested > 0
+                              ? editingItem.summary.totalInvested
+                              : null;
 
-                  {selectedTypeConfig.interestMethodPresets.length > 0 && (
-                    <View style={styles.presetRow}>
-                      {selectedTypeConfig.interestMethodPresets.map(
-                        (preset) => (
-                          <Pressable
-                            key={preset}
-                            onPress={() => setInterestMethod(preset)}
-                            style={[
-                              styles.presetChip,
-                              interestMethod === preset &&
-                                styles.presetChipActive,
-                            ]}
-                          >
-                            <Text
-                              style={[
-                                styles.presetChipText,
-                                interestMethod === preset &&
-                                  styles.presetChipTextActive,
-                              ]}
-                            >
-                              {preset}
+                        if (repaymentSatang === null) return null;
+
+                        const diffSatang =
+                          baseSatang !== null
+                            ? repaymentSatang - baseSatang
+                            : null;
+
+                        return (
+                          <View style={styles.lendingSummaryBox}>
+                            <Text style={styles.lendingSummaryTitle}>
+                              สรุปยอดจ่ายคืนที่กำหนด
                             </Text>
-                          </Pressable>
-                        ),
-                      )}
-                    </View>
+                            <Text style={styles.lendingSummaryText}>
+                              {baseSatang !== null
+                                ? `ยืม ฿${formatMoney(baseSatang)} → จ่ายคืน ฿${formatMoney(repaymentSatang)}${
+                                    diffSatang !== null && diffSatang >= 0
+                                      ? ` (คิดเพิ่ม +฿${formatMoney(diffSatang)})`
+                                      : ' (น้อยกว่ายอดเงินต้น)'
+                                  }`
+                                : `ยอดที่กำหนดให้จ่ายคืนทั้งหมด: ฿${formatMoney(repaymentSatang)}`}
+                            </Text>
+                          </View>
+                        );
+                      })()}
+                    </>
                   )}
                 </>
               )}
@@ -1642,6 +1865,55 @@ const styles = StyleSheet.create({
   twoColRow: {
     flexDirection: 'row',
     gap: 10,
+  },
+  lendingModeRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  lendingModeButton: {
+    flex: 1,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 12,
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  lendingModeButtonActive: {
+    backgroundColor: 'rgba(212, 175, 55, 0.14)',
+    borderColor: 'rgba(212, 175, 55, 0.45)',
+  },
+  lendingModeText: {
+    color: COLORS.muted,
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  lendingModeTextActive: {
+    color: COLORS.gold,
+    fontWeight: '700',
+  },
+  lendingSummaryBox: {
+    marginTop: 10,
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: 'rgba(212, 175, 55, 0.28)',
+    borderRadius: 12,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    gap: 4,
+  },
+  lendingSummaryTitle: {
+    color: COLORS.gold,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  lendingSummaryText: {
+    color: COLORS.text,
+    fontSize: 12,
+    lineHeight: 18,
   },
   presetRow: {
     flexDirection: 'row',

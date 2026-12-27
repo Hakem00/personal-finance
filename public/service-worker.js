@@ -1,6 +1,6 @@
 const BASE_PATH = '/personal-finance/';
 const CACHE_PREFIX = 'pfn-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v3`;
+const CACHE_NAME = `${CACHE_PREFIX}v5`;
 
 const APP_SHELL = [
   BASE_PATH,

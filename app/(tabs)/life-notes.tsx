@@ -43,6 +43,7 @@ export default function LifeNotesScreen() {
         showsVerticalScrollIndicator={false}
       >
         
+        
 
         <Text style={styles.title}>บันทึกชีวิต</Text>
         <Text style={styles.subtitle}>

@@ -350,3 +350,147 @@ export function getInvestmentTypeConfig(
     INVESTMENT_TYPE_LIST[INVESTMENT_TYPE_LIST.length - 1]
   );
 }
+
+export type LendingInterestMode = 'percent' | 'none' | 'fixed_amount';
+
+export const LENDING_INTEREST_METHOD_NONE = 'ไม่คิดเพิ่ม';
+export const LENDING_INTEREST_METHOD_FIXED = 'กำหนดยอดจ่ายคืน';
+
+export const LENDING_INTEREST_MODE_OPTIONS: Array<{
+  value: LendingInterestMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    value: 'percent',
+    label: 'คิดเป็น %',
+    hint: 'กำหนดอัตราดอกเบี้ยเป็นร้อยละ (%) เช่น ต่อเดือน / ต่อปี',
+  },
+  {
+    value: 'none',
+    label: 'ไม่คิดเพิ่ม',
+    hint: 'ยืมเท่าไหร่คืนเท่านั้น ไม่มีดอกเบี้ยหรือค่าตอบแทนเพิ่ม',
+  },
+  {
+    value: 'fixed_amount',
+    label: 'คิดเป็นจำนวนเงิน',
+    hint: 'กำหนดยอดที่ต้องการให้จ่ายคืนเป็นตัวเลขโดยตรง เช่น ยืม 10,000 จ่ายคืน 10,300',
+  },
+];
+
+export function detectLendingInterestMode(
+  interestMethod: string | null | undefined,
+  interestRate: number | null | undefined,
+): LendingInterestMode {
+  const normalized = (interestMethod ?? '').trim();
+
+  if (normalized === LENDING_INTEREST_METHOD_NONE) {
+    return 'none';
+  }
+
+  if (normalized === LENDING_INTEREST_METHOD_FIXED) {
+    return 'fixed_amount';
+  }
+
+  if (interestRate === 0 && normalized === '') {
+    return 'none';
+  }
+
+  return 'percent';
+}
+
+function formatBahtNumber(baht: number): string {
+  return baht.toLocaleString('th-TH', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+}
+
+export interface LendingInterestDisplayInfo {
+  mode: LendingInterestMode;
+  label: string;
+  value: string;
+  cardSummary: string | null;
+  fixedRepaymentBaht: number | null;
+}
+
+export function getLendingInterestDisplayInfo(
+  interestRate: number | null | undefined,
+  interestMethod: string | null | undefined,
+  principalSatang?: number,
+): LendingInterestDisplayInfo {
+  const mode = detectLendingInterestMode(interestMethod, interestRate);
+
+  if (mode === 'none') {
+    const principalBaht =
+      principalSatang && principalSatang > 0 ? principalSatang / 100 : null;
+    const summary =
+      principalBaht !== null
+        ? `ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น · ยอดคืน ฿${formatBahtNumber(principalBaht)})`
+        : 'ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น)';
+
+    return {
+      mode,
+      label: 'รูปแบบการคืนเงิน',
+      value: summary,
+      cardSummary: 'ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น)',
+      fixedRepaymentBaht: null,
+    };
+  }
+
+  if (mode === 'fixed_amount') {
+    const repaymentBaht =
+      typeof interestRate === 'number' &&
+      Number.isFinite(interestRate) &&
+      interestRate > 0
+        ? interestRate
+        : null;
+
+    if (repaymentBaht !== null) {
+      const principalBaht =
+        principalSatang && principalSatang > 0 ? principalSatang / 100 : null;
+      const extraBaht =
+        principalBaht !== null ? repaymentBaht - principalBaht : null;
+      const extraText =
+        extraBaht !== null && extraBaht > 0
+          ? ` (คิดเพิ่ม +฿${formatBahtNumber(extraBaht)})`
+          : '';
+
+      return {
+        mode,
+        label: 'ยอดที่กำหนดให้จ่ายคืน',
+        value: `฿${formatBahtNumber(repaymentBaht)}${extraText}`,
+        cardSummary: `ยอดจ่ายคืน ฿${formatBahtNumber(repaymentBaht)}${extraText}`,
+        fixedRepaymentBaht: repaymentBaht,
+      };
+    }
+
+    return {
+      mode,
+      label: 'รูปแบบการคืนเงิน',
+      value: 'คิดเป็นจำนวนเงิน',
+      cardSummary: 'คิดเป็นจำนวนเงิน',
+      fixedRepaymentBaht: null,
+    };
+  }
+
+  // Default: percent mode (unchanged behavior)
+  if (interestRate !== null && interestRate !== undefined) {
+    const methodSuffix = interestMethod ? ` (${interestMethod})` : '';
+    return {
+      mode: 'percent',
+      label: 'อัตราดอกเบี้ย (%)',
+      value: `${interestRate}%${methodSuffix}`,
+      cardSummary: `ดอกเบี้ย ${interestRate}%${methodSuffix}`,
+      fixedRepaymentBaht: null,
+    };
+  }
+
+  return {
+    mode: 'percent',
+    label: 'อัตราดอกเบี้ย (%)',
+    value: '',
+    cardSummary: null,
+    fixedRepaymentBaht: null,
+  };
+}

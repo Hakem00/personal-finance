@@ -35,6 +35,8 @@ import {
   type DataAuditReport,
 } from '../../src/services/data-audit';
 
+import { usePinGate } from '../../src/components/PinGate';
+
 const COLORS = {
   background: '#000000',
   card: '#0B0B0E',
@@ -179,6 +181,8 @@ function isBackupOverdue(
 }
 
 export default function BackupScreen() {
+  const { refreshPinState } = usePinGate();
+
   const [status, setStatus] = useState<BackupStatus>({
     lastBackupAt: null,
     lastRestoredAt: null,
@@ -352,6 +356,7 @@ export default function BackupScreen() {
     try {
       const summary = preparedRestore.summary;
       await restoreFromPreparedBackup(preparedRestore);
+      await refreshPinState();
 
       setRestoreModalVisible(false);
       setPreparedRestore(null);

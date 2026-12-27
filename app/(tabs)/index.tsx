@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import { LUXURY_THEME as T } from '../../src/constants/luxury-theme';
+import { usePinGate } from '../../src/components/PinGate';
 
 import {
   getDashboardSummary,
@@ -89,6 +90,7 @@ function CompactSummaryItem({
 
 export default function DashboardScreen() {
   const router = useRouter();
+  const { pinState, lockNow } = usePinGate();
   const [summary, setSummary] = useState<DashboardSummary>(EMPTY_SUMMARY);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [loading, setLoading] = useState(true);
@@ -228,6 +230,20 @@ export default function DashboardScreen() {
             >
               <Text style={styles.iconGlyph}>↻</Text>
             </Pressable>
+
+            {pinState.enabled && (
+              <Pressable
+                onPress={lockNow}
+                style={({ pressed }) => [
+                  styles.iconCircle,
+                  pressed && styles.pressed,
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel="ล็อกแอปทันที"
+              >
+                <Text style={styles.lockGlyph}>🔒</Text>
+              </Pressable>
+            )}
 
             <Pressable
               onPress={() => router.navigate('/settings' as never)}
@@ -549,6 +565,9 @@ const styles = StyleSheet.create({
   settingsGlyph: {
     color: T.textSecondary,
     fontSize: 17,
+  },
+  lockGlyph: {
+    fontSize: 14,
   },
   pressed: {
     opacity: 0.65,
