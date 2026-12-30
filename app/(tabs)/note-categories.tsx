@@ -208,10 +208,6 @@ export default function NoteCategoriesScreen() {
           />
         }
       >
-        <Pressable onPress={handleBack} style={styles.backButton}>
-          <Text style={styles.backText}>‹ กลับไปหน้าบันทึกชีวิต</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>LIFE NOTES</Text>
         <Text style={styles.title}>หมวดหมู่โน้ต</Text>
         <Text style={styles.subtitle}>
@@ -404,7 +400,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   backButton: {

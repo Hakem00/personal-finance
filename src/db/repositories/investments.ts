@@ -9,6 +9,7 @@ import {
 import { runDatabaseTransaction } from '../transactions';
 
 import type {
+  AttachmentRecord,
   InvestmentRecord,
   InvestmentContributionRecord,
   InvestmentBusinessRoundRecord,
@@ -232,6 +233,7 @@ export async function deleteInvestment(id: number): Promise<void> {
       'investments',
       'investmentContributions',
       'investmentBusinessRounds',
+      'attachments',
     ],
     'readwrite',
     (transaction, setResult) => {
@@ -242,12 +244,14 @@ export async function deleteInvestment(id: number): Promise<void> {
       const roundStore = transaction.objectStore(
         'investmentBusinessRounds'
       );
+      const attachmentStore = transaction.objectStore('attachments');
 
       let investmentFound = false;
       let contributions: InvestmentContributionRecord[] = [];
       let rounds: InvestmentBusinessRoundRecord[] = [];
+      let attachments: AttachmentRecord[] = [];
 
-      let pending = 3;
+      let pending = 4;
 
       const finishRequest = () => {
         pending -= 1;
@@ -270,6 +274,16 @@ export async function deleteInvestment(id: number): Promise<void> {
         for (const round of rounds) {
           if (round.id !== undefined) {
             roundStore.delete(round.id);
+          }
+        }
+
+        for (const attachment of attachments) {
+          if (
+            attachment.ownerType === 'investment' &&
+            attachment.ownerId === id &&
+            attachment.id !== undefined
+          ) {
+            attachmentStore.delete(attachment.id);
           }
         }
 
@@ -301,6 +315,13 @@ export async function deleteInvestment(id: number): Promise<void> {
           roundRequest.result as InvestmentBusinessRoundRecord[]
         ).filter((item) => item.investmentId === id);
 
+        finishRequest();
+      };
+
+      const attachmentRequest = attachmentStore.getAll();
+
+      attachmentRequest.onsuccess = () => {
+        attachments = attachmentRequest.result as AttachmentRecord[];
         finishRequest();
       };
     }

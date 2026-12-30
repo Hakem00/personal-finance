@@ -461,12 +461,6 @@ export default function BackupScreen() {
           />
         }
       >
-        <View style={styles.topNavRow}>
-          <Pressable onPress={handleBack} style={styles.backButton}>
-            <Text style={styles.backText}>‹ กลับไปหน้าตั้งค่า</Text>
-          </Pressable>
-        </View>
-
         <Text style={styles.eyebrow}>BACKUP &amp; RESTORE</Text>
         <Text style={styles.title}>สำรองและกู้คืนข้อมูล</Text>
         <Text style={styles.subtitle}>
@@ -996,7 +990,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   topNavRow: {

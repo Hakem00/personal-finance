@@ -24,10 +24,18 @@ import {
   getAgileWorkSummary,
   removeAgileSprint,
   removeAgileWork,
+  renameAgileGroup,
   type AgileSprint,
   type AgileSprintStatus,
   type AgileWork,
 } from '../../src/services/agile';
+
+const DEFAULT_GROUP_TITLE = 'ทั่วไป';
+
+function getWorkGroupTitle(work: Pick<AgileWork, 'groupTitle'>): string {
+  const trimmed = (work.groupTitle ?? '').trim();
+  return trimmed || DEFAULT_GROUP_TITLE;
+}
 
 const COLORS = {
   background: '#000000',
@@ -145,6 +153,7 @@ function parseNonNegativeInt(raw: string): number {
 export default function AgileScreen() {
   const [works, setWorks] = useState<AgileWork[]>([]);
   const [sprints, setSprints] = useState<AgileSprint[]>([]);
+  const [selectedGroup, setSelectedGroup] = useState<string | null>(null);
   const [selectedWorkId, setSelectedWorkId] = useState<number | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -156,11 +165,17 @@ export default function AgileScreen() {
   const [screenError, setScreenError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Work Form Modal
+  // Work Form Modal (หัวข้อใหญ่ + หัวข้อย่อย)
   const [workModalVisible, setWorkModalVisible] = useState(false);
   const [editingWork, setEditingWork] = useState<AgileWork | null>(null);
+  const [workGroupTitle, setWorkGroupTitle] = useState('');
   const [workTitle, setWorkTitle] = useState('');
   const [workDescription, setWorkDescription] = useState('');
+
+  // Rename Group Modal
+  const [renameGroupModalVisible, setRenameGroupModalVisible] = useState(false);
+  const [renamingGroupOld, setRenamingGroupOld] = useState('');
+  const [renamingGroupNew, setRenamingGroupNew] = useState('');
 
   // Sprint Form Modal
   const [sprintModalVisible, setSprintModalVisible] = useState(false);
@@ -203,9 +218,20 @@ export default function AgileScreen() {
       setWorks(loadedWorks);
       setSprints(loadedSprints);
 
-      setSelectedWorkId((prev) => {
-        if (prev != null && loadedWorks.some((w) => w.id === prev)) {
-          return prev;
+      const loadedGroups = Array.from(
+        new Set(loadedWorks.map((w) => getWorkGroupTitle(w))),
+      );
+
+      setSelectedGroup((prevGroup) => {
+        if (prevGroup && loadedGroups.includes(prevGroup)) {
+          return prevGroup;
+        }
+        return loadedGroups[0] ?? null;
+      });
+
+      setSelectedWorkId((prevWorkId) => {
+        if (prevWorkId != null && loadedWorks.some((w) => w.id === prevWorkId)) {
+          return prevWorkId;
         }
         return loadedWorks[0]?.id ?? null;
       });
@@ -228,29 +254,58 @@ export default function AgileScreen() {
     }, [loadData]),
   );
 
-  const selectedWork = useMemo(
-    () => works.find((w) => w.id === selectedWorkId) ?? null,
-    [works, selectedWorkId],
-  );
+  const groupList = useMemo(() => {
+    const names: string[] = [];
+    for (const work of works) {
+      const g = getWorkGroupTitle(work);
+      if (!names.includes(g)) {
+        names.push(g);
+      }
+    }
+    return names;
+  }, [works]);
+
+  const activeGroup = useMemo(() => {
+    if (selectedGroup && groupList.includes(selectedGroup)) {
+      return selectedGroup;
+    }
+    return groupList[0] ?? null;
+  }, [selectedGroup, groupList]);
+
+  const worksInActiveGroup = useMemo(() => {
+    if (!activeGroup) return [];
+    return works.filter((w) => getWorkGroupTitle(w) === activeGroup);
+  }, [works, activeGroup]);
+
+  const selectedWork = useMemo(() => {
+    if (selectedWorkId != null) {
+      const match = worksInActiveGroup.find((w) => w.id === selectedWorkId);
+      if (match) return match;
+    }
+    return worksInActiveGroup[0] ?? null;
+  }, [worksInActiveGroup, selectedWorkId]);
 
   const activeSprints = useMemo(() => {
-    if (selectedWorkId == null) return [];
-    return sprints.filter((s) => s.workId === selectedWorkId);
-  }, [sprints, selectedWorkId]);
+    if (selectedWork?.id == null) return [];
+    return sprints.filter((s) => s.workId === selectedWork.id);
+  }, [sprints, selectedWork]);
 
   const summary = useMemo(
     () => getAgileWorkSummary(activeSprints),
     [activeSprints],
   );
 
-  function handleBack() {
-    router.navigate('/life-notes' as never);
+  function handleSelectGroup(groupName: string) {
+    setSelectedGroup(groupName);
+    const firstInGroup = works.find((w) => getWorkGroupTitle(w) === groupName);
+    setSelectedWorkId(firstInGroup?.id ?? null);
   }
 
   // ---- Work Modal ----
 
-  function openAddWorkModal() {
+  function openAddWorkModal(presetGroup?: string) {
     setEditingWork(null);
+    setWorkGroupTitle(presetGroup ?? '');
     setWorkTitle('');
     setWorkDescription('');
     setModalError(null);
@@ -259,6 +314,7 @@ export default function AgileScreen() {
 
   function openEditWorkModal(work: AgileWork) {
     setEditingWork(work);
+    setWorkGroupTitle(work.groupTitle ?? '');
     setWorkTitle(work.title);
     setWorkDescription(work.description ?? '');
     setModalError(null);
@@ -275,9 +331,16 @@ export default function AgileScreen() {
     if (saving) return;
     setModalError(null);
 
+    const cleanGroup = workGroupTitle.trim();
     const cleanTitle = workTitle.trim();
+
+    if (!cleanGroup) {
+      setModalError('กรุณาระบุหัวข้อใหญ่ (เช่น ศึกษาการลงทุน)');
+      return;
+    }
+
     if (!cleanTitle) {
-      setModalError('กรุณาระบุชื่องาน');
+      setModalError('กรุณาระบุหัวข้อย่อย (เช่น ศึกษาเรื่องการดูกราฟ)');
       return;
     }
 
@@ -285,14 +348,18 @@ export default function AgileScreen() {
 
     try {
       const payload = {
+        groupTitle: cleanGroup,
         title: cleanTitle,
         description: workDescription.trim() || null,
       };
 
       if (editingWork?.id != null) {
         await editAgileWork(editingWork.id, payload);
+        setSelectedGroup(cleanGroup);
+        setSelectedWorkId(editingWork.id);
       } else {
         const newId = await addAgileWork(payload);
+        setSelectedGroup(cleanGroup);
         setSelectedWorkId(newId);
       }
 
@@ -300,7 +367,45 @@ export default function AgileScreen() {
       await loadData(true);
     } catch (err) {
       setModalError(
-        err instanceof Error ? err.message : 'ไม่สามารถบันทึกงานได้',
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกหัวข้อได้',
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function openRenameGroupModal(groupName: string) {
+    setRenamingGroupOld(groupName);
+    setRenamingGroupNew(groupName);
+    setModalError(null);
+    setRenameGroupModalVisible(true);
+  }
+
+  function closeRenameGroupModal() {
+    if (saving) return;
+    setModalError(null);
+    setRenameGroupModalVisible(false);
+  }
+
+  async function handleConfirmRenameGroup() {
+    if (saving) return;
+    setModalError(null);
+
+    const cleanNext = renamingGroupNew.trim();
+    if (!cleanNext) {
+      setModalError('กรุณาระบุชื่อหัวข้อใหญ่');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await renameAgileGroup(renamingGroupOld, cleanNext);
+      setSelectedGroup(cleanNext);
+      setRenameGroupModalVisible(false);
+      await loadData(true);
+    } catch (err) {
+      setModalError(
+        err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนชื่อหัวข้อใหญ่ได้',
       );
     } finally {
       setSaving(false);
@@ -334,7 +439,7 @@ export default function AgileScreen() {
   // ---- Sprint Modal ----
 
   function openAddSprintModal() {
-    if (selectedWorkId == null) return;
+    if (selectedWork?.id == null) return;
 
     const nextNum =
       activeSprints.length > 0
@@ -393,7 +498,7 @@ export default function AgileScreen() {
   }
 
   async function handleSaveSprint() {
-    if (saving || selectedWorkId == null) return;
+    if (saving || selectedWork?.id == null) return;
     setModalError(null);
 
     const cleanName = sprintName.trim();
@@ -427,7 +532,7 @@ export default function AgileScreen() {
         await editAgileSprint(editingSprint.id, payload);
       } else {
         await addAgileSprint({
-          workId: selectedWorkId,
+          workId: selectedWork.id,
           ...payload,
         });
       }
@@ -494,23 +599,19 @@ export default function AgileScreen() {
           />
         }
       >
-        <View style={styles.topNavRow}>
-          <Pressable onPress={handleBack} style={styles.backButton}>
-            <Text style={styles.backText}>‹ กลับไปหน้าบันทึกชีวิต</Text>
-          </Pressable>
-
+        <View style={[styles.topNavRow, { justifyContent: 'flex-end' }]}>
           <Pressable
-            onPress={openAddWorkModal}
+            onPress={() => openAddWorkModal()}
             style={styles.createWorkButton}
           >
-            <Text style={styles.createWorkButtonText}>+ สร้างงาน</Text>
+            <Text style={styles.createWorkButtonText}>+ สร้างหัวข้อใหม่</Text>
           </Pressable>
         </View>
 
         <Text style={styles.eyebrow}>SCRUM / AGILE</Text>
         <Text style={styles.title}>วางแผนงาน &amp; Sprint</Text>
         <Text style={styles.subtitle}>
-          1 งานแบ่งได้หลาย Sprint พร้อมตารางจดความคืบหน้าอ่านสบายตา
+          จัดลำดับ หัวข้อใหญ่ › หัวข้อย่อย › Sprint 1, 2, ... พร้อมตารางจดความคืบหน้าอ่านสบายตา
         </Text>
 
         {!!screenError && (
@@ -530,29 +631,80 @@ export default function AgileScreen() {
           />
         ) : works.length === 0 ? (
           <View style={styles.emptyCard}>
-            <Text style={styles.emptyTitle}>ยังไม่มีรายการงาน</Text>
+            <Text style={styles.emptyTitle}>ยังไม่มีรายการหัวข้อ</Text>
             <Text style={styles.emptyText}>
-              เริ่มจากสร้างงานหลัก เช่น “การศึกษาเรื่องการลงทุน” แล้วค่อยเพิ่ม
-              Sprint 1, Sprint 2 ทีละรอบครับ
+              เริ่มจากสร้างหัวข้อใหญ่ เช่น “ศึกษาการลงทุน” และหัวข้อย่อย เช่น
+              “ศึกษาเรื่องการดูกราฟ” แล้วค่อยเพิ่ม Sprint 1, Sprint 2 ทีละรอบครับ
             </Text>
             <Pressable
-              onPress={openAddWorkModal}
+              onPress={() => openAddWorkModal()}
               style={[styles.primaryButton, { marginTop: 18 }]}
             >
-              <Text style={styles.primaryButtonText}>+ สร้างงานแรกของคุณ</Text>
+              <Text style={styles.primaryButtonText}>+ สร้างหัวข้อแรกของคุณ</Text>
             </Pressable>
           </View>
         ) : (
           <>
-            {/* Work Selector Tabs */}
+            {/* Level 1: Top-Level Group (หัวข้อใหญ่) */}
+            <View style={styles.levelLabelRow}>
+              <Text style={styles.levelLabel}>หัวข้อใหญ่ ({groupList.length})</Text>
+              {!!activeGroup && (
+                <Pressable onPress={() => openRenameGroupModal(activeGroup)}>
+                  <Text style={styles.renameGroupLink}>แก้ไขชื่อหัวข้อใหญ่</Text>
+                </Pressable>
+              )}
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.groupTabsRow}
+            >
+              {groupList.map((groupName) => {
+                const active = groupName === activeGroup;
+                const subCount = works.filter(
+                  (w) => getWorkGroupTitle(w) === groupName,
+                ).length;
+
+                return (
+                  <Pressable
+                    key={groupName}
+                    onPress={() => handleSelectGroup(groupName)}
+                    style={[styles.groupTab, active && styles.groupTabActive]}
+                  >
+                    <Text
+                      style={[
+                        styles.groupTabText,
+                        active && styles.groupTabTextActive,
+                      ]}
+                    >
+                      {groupName} ({subCount})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+
+            {/* Level 2: Sub-Topics (หัวข้อย่อยภายใต้หัวข้อใหญ่ที่เลือก) */}
+            <View style={styles.levelLabelRow}>
+              <Text style={styles.levelLabel}>
+                หัวข้อย่อยใน “{activeGroup}” ({worksInActiveGroup.length})
+              </Text>
+              {!!activeGroup && (
+                <Pressable onPress={() => openAddWorkModal(activeGroup)}>
+                  <Text style={styles.addSubTopicLink}>+ เพิ่มหัวข้อย่อย</Text>
+                </Pressable>
+              )}
+            </View>
+
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.workTabsRow}
             >
-              {works.map((work) => {
+              {worksInActiveGroup.map((work) => {
                 if (work.id == null) return null;
-                const active = work.id === selectedWorkId;
+                const active = work.id === selectedWork?.id;
                 const sprintCount = sprints.filter(
                   (s) => s.workId === work.id,
                 ).length;
@@ -576,10 +728,13 @@ export default function AgileScreen() {
               })}
             </ScrollView>
 
-            {/* Selected Work Bar (Clean 1-strip summary) */}
+            {/* Selected Sub-Topic Bar (Level 1 › Level 2 summary + Level 3 Add Sprint) */}
             {selectedWork && (
               <View style={styles.workHeaderCard}>
                 <View style={styles.workHeaderLeft}>
+                  <Text style={styles.breadcrumbText}>
+                    {getWorkGroupTitle(selectedWork)} ›
+                  </Text>
                   <Text style={styles.workHeaderTitle}>
                     {selectedWork.title}
                   </Text>
@@ -600,14 +755,14 @@ export default function AgileScreen() {
                     onPress={() => openEditWorkModal(selectedWork)}
                     style={styles.smallButton}
                   >
-                    <Text style={styles.editText}>แก้ไขงาน</Text>
+                    <Text style={styles.editText}>แก้ไขหัวข้อ</Text>
                   </Pressable>
 
                   <Pressable
                     onPress={() => setDeleteWorkTarget(selectedWork)}
                     style={styles.smallButton}
                   >
-                    <Text style={styles.deleteText}>ลบงาน</Text>
+                    <Text style={styles.deleteText}>ลบหัวข้อ</Text>
                   </Pressable>
 
                   <Pressable
@@ -856,7 +1011,7 @@ export default function AgileScreen() {
         )}
       </ScrollView>
 
-      {/* Add / Edit Work Modal */}
+      {/* Add / Edit Work Modal (หัวข้อใหญ่ + หัวข้อย่อย) */}
       <Modal
         visible={workModalVisible}
         transparent
@@ -865,33 +1020,130 @@ export default function AgileScreen() {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.smallModalCard}>
-            <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
-                {editingWork ? 'แก้ไขงาน' : 'สร้างงานใหม่'}
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+            >
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>
+                  {editingWork ? 'แก้ไขหัวข้อ' : 'สร้างหัวข้อใหม่'}
+                </Text>
+                <Pressable onPress={closeWorkModal} disabled={saving}>
+                  <Text style={styles.closeButton}>✕</Text>
+                </Pressable>
+              </View>
+
+              <Text style={styles.fieldLabel}>หัวข้อใหญ่ *</Text>
+              <TextInput
+                value={workGroupTitle}
+                onChangeText={setWorkGroupTitle}
+                placeholder="เช่น ศึกษาการลงทุน, พัฒนาทักษะ, ธุรกิจ"
+                placeholderTextColor={COLORS.muted}
+                style={styles.input}
+              />
+
+              {groupList.length > 0 && (
+                <View style={styles.groupPresetRow}>
+                  {groupList.map((g) => {
+                    const selected = workGroupTitle.trim() === g;
+                    return (
+                      <Pressable
+                        key={g}
+                        onPress={() => setWorkGroupTitle(g)}
+                        style={[
+                          styles.groupPresetChip,
+                          selected && styles.groupPresetChipActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.groupPresetChipText,
+                            selected && styles.groupPresetChipTextActive,
+                          ]}
+                        >
+                          {g}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              )}
+
+              <Text style={styles.fieldLabel}>หัวข้อย่อย (เรื่องที่ทำ) *</Text>
+              <TextInput
+                value={workTitle}
+                onChangeText={setWorkTitle}
+                placeholder="เช่น ศึกษาเรื่องการดูกราฟ, การอ่านงบการเงิน"
+                placeholderTextColor={COLORS.muted}
+                style={styles.input}
+              />
+
+              <Text style={styles.fieldLabel}>
+                เป้าหมาย / คำอธิบาย (ไม่บังคับ)
               </Text>
-              <Pressable onPress={closeWorkModal} disabled={saving}>
+              <TextInput
+                value={workDescription}
+                onChangeText={setWorkDescription}
+                placeholder="เช่น ฝึกดูกราฟรายวันและระยะยาวให้วิเคราะห์แนวโน้มเองได้"
+                placeholderTextColor={COLORS.muted}
+                multiline
+                textAlignVertical="top"
+                style={[styles.input, styles.noteInput]}
+              />
+
+              {!!modalError && (
+                <Text style={styles.modalErrorText}>{modalError}</Text>
+              )}
+
+              <View style={styles.modalActions}>
+                <Pressable
+                  onPress={closeWorkModal}
+                  disabled={saving}
+                  style={styles.cancelButton}
+                >
+                  <Text style={styles.cancelButtonText}>ยกเลิก</Text>
+                </Pressable>
+
+                <Pressable
+                  onPress={() => void handleSaveWork()}
+                  disabled={saving}
+                  style={styles.primaryButton}
+                >
+                  {saving ? (
+                    <ActivityIndicator color="#000000" />
+                  ) : (
+                    <Text style={styles.primaryButtonText}>บันทึก</Text>
+                  )}
+                </Pressable>
+              </View>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Rename Top-Level Group Modal */}
+      <Modal
+        visible={renameGroupModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={closeRenameGroupModal}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.smallModalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>แก้ไขชื่อหัวข้อใหญ่</Text>
+              <Pressable onPress={closeRenameGroupModal} disabled={saving}>
                 <Text style={styles.closeButton}>✕</Text>
               </Pressable>
             </View>
 
-            <Text style={styles.fieldLabel}>ชื่องาน *</Text>
+            <Text style={styles.fieldLabel}>ชื่อหัวข้อใหญ่ใหม่ *</Text>
             <TextInput
-              value={workTitle}
-              onChangeText={setWorkTitle}
-              placeholder="เช่น การศึกษาเรื่องการลงทุน"
+              value={renamingGroupNew}
+              onChangeText={setRenamingGroupNew}
+              placeholder="เช่น ศึกษาการลงทุน"
               placeholderTextColor={COLORS.muted}
               style={styles.input}
-            />
-
-            <Text style={styles.fieldLabel}>เป้าหมาย / คำอธิบาย (ไม่บังคับ)</Text>
-            <TextInput
-              value={workDescription}
-              onChangeText={setWorkDescription}
-              placeholder="เช่น ศึกษาพื้นฐานหุ้นและการอ่านงบให้วิเคราะห์เองได้"
-              placeholderTextColor={COLORS.muted}
-              multiline
-              textAlignVertical="top"
-              style={[styles.input, styles.noteInput]}
             />
 
             {!!modalError && (
@@ -900,7 +1152,7 @@ export default function AgileScreen() {
 
             <View style={styles.modalActions}>
               <Pressable
-                onPress={closeWorkModal}
+                onPress={closeRenameGroupModal}
                 disabled={saving}
                 style={styles.cancelButton}
               >
@@ -908,12 +1160,12 @@ export default function AgileScreen() {
               </Pressable>
 
               <Pressable
-                onPress={() => void handleSaveWork()}
+                onPress={() => void handleConfirmRenameGroup()}
                 disabled={saving}
                 style={styles.primaryButton}
               >
                 {saving ? (
-                  <ActivityIndicator color="#1E1038" />
+                  <ActivityIndicator color="#000000" />
                 ) : (
                   <Text style={styles.primaryButtonText}>บันทึก</Text>
                 )}
@@ -1316,7 +1568,7 @@ const styles = StyleSheet.create({
     maxWidth: 1240,
     alignSelf: 'center',
     padding: 20,
-    paddingTop: 24,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   topNavRow: {
@@ -1414,6 +1666,55 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     maxWidth: 460,
   },
+  levelLabelRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 8,
+    gap: 10,
+  },
+  levelLabel: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  renameGroupLink: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  addSubTopicLink: {
+    color: COLORS.gold,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  groupTabsRow: {
+    flexDirection: 'row',
+    gap: 8,
+    paddingBottom: 14,
+  },
+  groupTab: {
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+    borderRadius: 999,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  groupTabActive: {
+    backgroundColor: COLORS.gold,
+    borderColor: COLORS.gold,
+  },
+  groupTabText: {
+    color: COLORS.text,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  groupTabTextActive: {
+    color: '#000000',
+    fontWeight: '700',
+  },
   workTabsRow: {
     flexDirection: 'row',
     gap: 8,
@@ -1437,6 +1738,39 @@ const styles = StyleSheet.create({
     fontWeight: '600',
   },
   workTabTextActive: {
+    color: COLORS.gold,
+    fontWeight: '700',
+  },
+  breadcrumbText: {
+    color: COLORS.gold,
+    fontSize: 11,
+    fontWeight: '700',
+    marginBottom: 4,
+  },
+  groupPresetRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 8,
+  },
+  groupPresetChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  groupPresetChipActive: {
+    backgroundColor: 'rgba(232, 204, 111, 0.14)',
+    borderColor: 'rgba(232, 204, 111, 0.45)',
+  },
+  groupPresetChipText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  groupPresetChipTextActive: {
     color: COLORS.gold,
     fontWeight: '700',
   },

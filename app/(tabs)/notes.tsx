@@ -600,11 +600,7 @@ export default function NotesScreen() {
           />
         }
       >
-        <View style={styles.topNavRow}>
-          <Pressable onPress={handleBack} style={styles.backButton}>
-            <Text style={styles.backText}>‹ กลับไปหน้าบันทึกชีวิต</Text>
-          </Pressable>
-
+        <View style={[styles.topNavRow, { justifyContent: 'flex-end' }]}>
           <Pressable
             onPress={() => router.push('/note-categories' as never)}
             style={styles.manageCatButton}
@@ -1419,7 +1415,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   topNavRow: {

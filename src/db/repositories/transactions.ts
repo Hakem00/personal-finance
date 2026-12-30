@@ -10,6 +10,8 @@ import { runDatabaseTransaction } from '../transactions';
 
 import type {
   TransactionRecord,
+  TransactionSourceSubKey,
+  TransactionSourceType,
   CategoryRecord,
   TransactionDescriptionRecord,
   AttachmentRecord,
@@ -27,6 +29,10 @@ export interface CreateTransactionInput {
   note?: string | null;
   imageUri?: string | null;
   imageAttachmentId?: number | null;
+  sourceType?: TransactionSourceType | null;
+  sourceId?: number | null;
+  sourceSubKey?: TransactionSourceSubKey | null;
+  sourceRoute?: string | null;
   occurredAt: string;
 }
 
@@ -164,6 +170,10 @@ export async function createTransaction(
     note: input.note?.trim() || null,
     imageUri: input.imageUri ?? null,
     imageAttachmentId: input.imageAttachmentId ?? null,
+    sourceType: input.sourceType ?? null,
+    sourceId: input.sourceId ?? null,
+    sourceSubKey: input.sourceSubKey ?? null,
+    sourceRoute: input.sourceRoute ?? null,
     occurredAt: input.occurredAt,
     createdAt: now,
     updatedAt: now,
@@ -232,6 +242,22 @@ export async function updateTransaction(
       input.imageAttachmentId === undefined
         ? existing.imageAttachmentId ?? null
         : input.imageAttachmentId,
+    sourceType:
+      input.sourceType === undefined
+        ? existing.sourceType ?? null
+        : input.sourceType,
+    sourceId:
+      input.sourceId === undefined
+        ? existing.sourceId ?? null
+        : input.sourceId,
+    sourceSubKey:
+      input.sourceSubKey === undefined
+        ? existing.sourceSubKey ?? null
+        : input.sourceSubKey,
+    sourceRoute:
+      input.sourceRoute === undefined
+        ? existing.sourceRoute ?? null
+        : input.sourceRoute,
     updatedAt: new Date().toISOString(),
   };
 

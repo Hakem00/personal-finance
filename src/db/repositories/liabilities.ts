@@ -9,6 +9,7 @@ import {
 import { runDatabaseTransaction } from '../transactions';
 
 import type {
+  LiabilityDirection,
   LiabilityRecord,
   LiabilityPaymentRecord,
   LiabilityPaymentImageRecord,
@@ -16,6 +17,7 @@ import type {
 } from '../schema';
 
 export type Liability = LiabilityRecord;
+export type { LiabilityDirection };
 
 export interface LiabilitySummary {
   initialAmount: number;
@@ -26,12 +28,18 @@ export interface LiabilitySummary {
 export interface CreateLiabilityInput {
   creditor: string;
   initialAmount: number;
+  direction?: LiabilityDirection;
+  principalAmount?: number | null;
+  interestRate?: number | null;
   note?: string | null;
 }
 
 export interface UpdateLiabilityInput {
   creditor?: string;
   initialAmount?: number;
+  direction?: LiabilityDirection;
+  principalAmount?: number | null;
+  interestRate?: number | null;
   note?: string | null;
 }
 
@@ -122,18 +130,78 @@ export async function getAllLiabilitySummaries(): Promise<
   });
 }
 
+function normalizeDirection(
+  direction?: LiabilityDirection,
+): LiabilityDirection {
+  if (direction === 'owed_to_me') {
+    return 'owed_to_me';
+  }
+  return 'owed_by_me';
+}
+
+function normalizePrincipalAmount(
+  direction: LiabilityDirection,
+  initialAmount: number,
+  principalAmount?: number | null,
+): number | null {
+  if (direction !== 'owed_to_me') {
+    return null;
+  }
+
+  if (principalAmount === null || principalAmount === undefined) {
+    return initialAmount;
+  }
+
+  validateAmount(principalAmount);
+
+  if (initialAmount < principalAmount) {
+    throw new Error('ยอดที่ต้องการให้คืนต้องไม่น้อยกว่ายอดเงินต้นที่ให้ยืม');
+  }
+
+  return principalAmount;
+}
+
+function normalizeInterestRate(
+  direction: LiabilityDirection,
+  interestRate?: number | null,
+): number | null {
+  if (direction !== 'owed_to_me') {
+    return null;
+  }
+
+  if (interestRate === null || interestRate === undefined) {
+    return null;
+  }
+
+  if (typeof interestRate !== 'number' || !Number.isFinite(interestRate) || interestRate < 0) {
+    throw new Error('อัตราดอกเบี้ยต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
+  }
+
+  return interestRate;
+}
+
 export async function createLiability(
   input: CreateLiabilityInput
 ): Promise<Liability> {
+  const direction = normalizeDirection(input.direction);
   const creditor = normalizeCreditor(input.creditor);
 
   validateAmount(input.initialAmount);
+  const principalAmount = normalizePrincipalAmount(
+    direction,
+    input.initialAmount,
+    input.principalAmount,
+  );
+  const interestRate = normalizeInterestRate(direction, input.interestRate);
 
   const now = new Date().toISOString();
 
   const record: LiabilityRecord = {
     creditor,
     initialAmount: input.initialAmount,
+    direction,
+    principalAmount,
+    interestRate,
     note: input.note?.trim() || null,
     createdAt: now,
     updatedAt: now,
@@ -159,6 +227,11 @@ export async function updateLiability(
     throw new Error('ไม่พบหนี้สินที่ต้องการแก้ไข');
   }
 
+  const direction =
+    input.direction === undefined
+      ? normalizeDirection(existing.direction)
+      : normalizeDirection(input.direction);
+
   const creditor =
     input.creditor === undefined
       ? existing.creditor
@@ -171,11 +244,29 @@ export async function updateLiability(
 
   validateAmount(initialAmount);
 
+  const rawPrincipal =
+    input.principalAmount === undefined
+      ? existing.principalAmount
+      : input.principalAmount;
+  const principalAmount = normalizePrincipalAmount(
+    direction,
+    initialAmount,
+    rawPrincipal,
+  );
+
+  const rawRate =
+    input.interestRate === undefined
+      ? existing.interestRate
+      : input.interestRate;
+  const interestRate = normalizeInterestRate(direction, rawRate);
+
   const totalPaid = await calculateTotalPaid(id);
 
   if (initialAmount < totalPaid) {
     throw new Error(
-      'ยอดหนี้เริ่มต้นต้องไม่น้อยกว่ายอดที่ชำระไปแล้ว'
+      direction === 'owed_to_me'
+        ? 'ยอดที่ต้องคืนทั้งหมดต้องไม่น้อยกว่ายอดที่ได้รับคืนไปแล้ว'
+        : 'ยอดหนี้เริ่มต้นต้องไม่น้อยกว่ายอดที่ชำระไปแล้ว'
     );
   }
 
@@ -183,6 +274,9 @@ export async function updateLiability(
     ...existing,
     creditor,
     initialAmount,
+    direction,
+    principalAmount,
+    interestRate,
     note:
       input.note === undefined
         ? existing.note

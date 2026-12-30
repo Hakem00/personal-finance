@@ -10,11 +10,13 @@ import { runDatabaseTransaction } from '../transactions';
 import type { AgileSprintRecord, AgileWorkRecord } from '../schema';
 
 export interface CreateAgileWorkInput {
+  groupTitle?: string | null;
   title: string;
   description?: string | null;
 }
 
 export interface UpdateAgileWorkInput {
+  groupTitle?: string | null;
   title?: string;
   description?: string | null;
 }
@@ -74,6 +76,7 @@ export async function createAgileWork(
   const now = new Date().toISOString();
 
   const record: Omit<AgileWorkRecord, 'id'> = {
+    groupTitle: input.groupTitle?.trim() || null,
     title,
     description: input.description?.trim() || null,
     createdAt: now,
@@ -103,6 +106,10 @@ export async function updateAgileWork(
 
   const updatedRecord: AgileWorkRecord = {
     ...existing,
+    groupTitle:
+      input.groupTitle === undefined
+        ? existing.groupTitle ?? null
+        : input.groupTitle?.trim() || null,
     title,
     description:
       input.description === undefined
@@ -113,6 +120,38 @@ export async function updateAgileWork(
 
   await putRecord('agileWorks', updatedRecord);
   return true;
+}
+
+/**
+ * Rename a top-level group (Epic) across all sub-works belonging to it.
+ */
+export async function renameAgileWorkGroup(
+  oldGroupTitle: string,
+  newGroupTitle: string,
+): Promise<number> {
+  const cleanNext = newGroupTitle.trim();
+  if (!cleanNext) {
+    throw new Error('กรุณาระบุชื่อหัวข้อใหญ่');
+  }
+
+  const works = await getAllAgileWorks();
+  const normalizedOld = oldGroupTitle.trim();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  for (const work of works) {
+    const currentGroup = (work.groupTitle ?? '').trim() || 'ทั่วไป';
+    if (currentGroup === normalizedOld && work.id != null) {
+      await putRecord('agileWorks', {
+        ...work,
+        groupTitle: cleanNext,
+        updatedAt: now,
+      });
+      updatedCount += 1;
+    }
+  }
+
+  return updatedCount;
 }
 
 /**

@@ -3,6 +3,7 @@ import {
   deleteAgileWork,
   getAgileWorkById,
   getAllAgileWorks,
+  renameAgileWorkGroup,
   updateAgileWork,
   type CreateAgileWorkInput,
   type UpdateAgileWorkInput,
@@ -114,6 +115,13 @@ export async function editAgileWork(
 
 export async function removeAgileWork(id: number): Promise<boolean> {
   return deleteAgileWork(id);
+}
+
+export async function renameAgileGroup(
+  oldGroupTitle: string,
+  newGroupTitle: string,
+): Promise<number> {
+  return renameAgileWorkGroup(oldGroupTitle, newGroupTitle);
 }
 
 /**

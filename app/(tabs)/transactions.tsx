@@ -36,6 +36,7 @@ import {
 import { getRecord, putRecord } from '../../src/db/operations';
 import type { AppMetaRecord } from '../../src/db/schema';
 import { getAppSettings } from '../../src/services/settings';
+import { getLinkedTransactionBadgeInfo } from '../../src/services/transaction-links';
 
 import type {
   Transaction,
@@ -614,6 +615,22 @@ export default function TransactionsScreen() {
           <View style={styles.transactionList}>
             {filteredTransactions.map((item) => {
               const isIncome = item.type === 'income';
+              const linkedBadge = getLinkedTransactionBadgeInfo(
+                item.sourceType,
+              );
+              const fallbackSourceRoute =
+                item.sourceType === 'liability_payment' ||
+                item.sourceType === 'lending_principal'
+                  ? '/liabilities'
+                  : item.sourceType === 'investment_contribution' ||
+                      item.sourceType === 'investment_business_round'
+                    ? '/investments'
+                    : item.sourceType === 'savings_contribution'
+                      ? '/savings'
+                      : item.sourceType === 'emergency_fund'
+                        ? '/emergency-fund'
+                        : null;
+              const targetSourceRoute = item.sourceRoute || fallbackSourceRoute;
 
               const category = allCategories.find(
                 (cat) => cat.id === item.categoryId,
@@ -656,6 +673,23 @@ export default function TransactionsScreen() {
                       {formatDate(item.occurredAt)}
                       {categoryLabel ? ` · ${categoryLabel}` : ''}
                     </Text>
+                    {linkedBadge && (
+                      <View
+                        style={[
+                          styles.linkedBadge,
+                          { borderColor: `${linkedBadge.color}55` },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.linkedBadgeText,
+                            { color: linkedBadge.color },
+                          ]}
+                        >
+                          {linkedBadge.label}
+                        </Text>
+                      </View>
+                    )}
                     {item.note && (item.description || categoryLabel) && (
                       <Text style={styles.transactionNote} numberOfLines={1}>
                         {item.note}
@@ -676,14 +710,29 @@ export default function TransactionsScreen() {
                       {formatMoney(item.amount)}
                     </Text>
 
-                    <View style={styles.actionRow}>
-                      <Pressable onPress={() => openEditForm(item)}>
-                        <Text style={styles.editAction}>แก้ไข</Text>
-                      </Pressable>
-                      <Pressable onPress={() => setDeleteTarget(item)}>
-                        <Text style={styles.deleteAction}>ลบ</Text>
-                      </Pressable>
-                    </View>
+                    {linkedBadge ? (
+                      targetSourceRoute ? (
+                        <Pressable
+                          onPress={() =>
+                            router.push(targetSourceRoute as never)
+                          }
+                          style={styles.openSourceButton}
+                        >
+                          <Text style={styles.openSourceText}>
+                            เปิดต้นทาง ›
+                          </Text>
+                        </Pressable>
+                      ) : null
+                    ) : (
+                      <View style={styles.actionRow}>
+                        <Pressable onPress={() => openEditForm(item)}>
+                          <Text style={styles.editAction}>แก้ไข</Text>
+                        </Pressable>
+                        <Pressable onPress={() => setDeleteTarget(item)}>
+                          <Text style={styles.deleteAction}>ลบ</Text>
+                        </Pressable>
+                      </View>
+                    )}
                   </View>
                 </View>
               );
@@ -1064,7 +1113,7 @@ const styles = StyleSheet.create({
     maxWidth: 1000,
     alignSelf: 'center',
     padding: 20,
-    paddingTop: 24,
+    paddingTop: '10%',
     paddingBottom: 110,
   },
   backButton: {
@@ -1213,6 +1262,32 @@ const styles = StyleSheet.create({
   transactionNote: {
     color: COLORS.muted,
     fontSize: 11,
+  },
+  linkedBadge: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    backgroundColor: COLORS.input,
+    marginTop: 2,
+  },
+  linkedBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+  },
+  openSourceButton: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(232, 204, 111, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 204, 111, 0.35)',
+  },
+  openSourceText: {
+    color: COLORS.gold,
+    fontSize: 10,
+    fontWeight: '700',
   },
   transactionActions: {
     alignItems: 'flex-end',

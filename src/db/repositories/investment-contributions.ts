@@ -9,13 +9,16 @@ import {
 
 import type {
   InvestmentRecord,
+  InvestmentContributionEntryType,
   InvestmentContributionRecord,
 } from '../schema';
 
 export type InvestmentContribution = InvestmentContributionRecord;
+export type { InvestmentContributionEntryType };
 
 export interface CreateInvestmentContributionInput {
   investmentId: number;
+  entryType?: InvestmentContributionEntryType;
   amount: number;
   saleAmount?: number | null;
   otherExpenses?: number;
@@ -24,6 +27,7 @@ export interface CreateInvestmentContributionInput {
 }
 
 export interface UpdateInvestmentContributionInput {
+  entryType?: InvestmentContributionEntryType;
   amount?: number;
   saleAmount?: number | null;
   otherExpenses?: number;
@@ -125,28 +129,76 @@ export async function getInvestmentContributionById(
   return record ?? null;
 }
 
+function normalizeEntryType(
+  entryType?: InvestmentContributionEntryType,
+): InvestmentContributionEntryType {
+  if (
+    entryType === 'repayment' ||
+    entryType === 'income' ||
+    entryType === 'expense'
+  ) {
+    return entryType;
+  }
+  return 'principal';
+}
+
+function validateContributionAmounts(
+  entryType: InvestmentContributionEntryType,
+  amount: number,
+  saleAmount: number | null,
+  otherExpenses: number,
+): void {
+  validateNonNegativeAmount(otherExpenses);
+
+  if (entryType === 'repayment' || entryType === 'income') {
+    validateNonNegativeAmount(amount);
+    if (saleAmount === null) {
+      throw new Error(
+        entryType === 'repayment'
+          ? 'กรุณาระบุยอดไถ่ถอน/ผ่อนชำระให้มากกว่า 0'
+          : 'กรุณาระบุจำนวนเงินผลตอบแทนให้มากกว่า 0',
+      );
+    }
+    validatePositiveAmount(saleAmount);
+    return;
+  }
+
+  if (entryType === 'expense') {
+    validateNonNegativeAmount(amount);
+    if (saleAmount !== null) {
+      validatePositiveAmount(saleAmount);
+    }
+    if (otherExpenses <= 0) {
+      throw new Error('กรุณาระบุจำนวนค่าใช้จ่ายให้มากกว่า 0');
+    }
+    return;
+  }
+
+  validatePositiveAmount(amount);
+  if (saleAmount !== null) {
+    validatePositiveAmount(saleAmount);
+  }
+}
+
 export async function createInvestmentContribution(
   input: CreateInvestmentContributionInput
 ): Promise<InvestmentContribution> {
   await validateInvestment(input.investmentId);
 
-  validatePositiveAmount(input.amount);
-  validateDate(input.investedAt);
-
-  const saleAmount = input.saleAmount ?? null;
+  const entryType = normalizeEntryType(input.entryType);
+  const amount = entryType === 'principal' ? input.amount : 0;
+  const saleAmount = entryType === 'expense' ? null : (input.saleAmount ?? null);
   const otherExpenses = input.otherExpenses ?? 0;
 
-  if (saleAmount !== null) {
-    validatePositiveAmount(saleAmount);
-  }
-
-  validateNonNegativeAmount(otherExpenses);
+  validateDate(input.investedAt);
+  validateContributionAmounts(entryType, amount, saleAmount, otherExpenses);
 
   const now = new Date().toISOString();
 
   const record: InvestmentContributionRecord = {
     investmentId: input.investmentId,
-    amount: input.amount,
+    entryType,
+    amount,
     saleAmount,
     otherExpenses,
     note: input.note?.trim() || null,
@@ -175,29 +227,31 @@ export async function updateInvestmentContribution(
     throw new Error('ไม่พบรายการลงทุนที่ต้องการแก้ไข');
   }
 
-  const amount = input.amount ?? existing.amount;
+  const entryType =
+    input.entryType === undefined
+      ? normalizeEntryType(existing.entryType)
+      : normalizeEntryType(input.entryType);
 
-  const saleAmount =
+  const rawAmount = input.amount ?? existing.amount;
+  const amount = entryType === 'principal' ? rawAmount : 0;
+
+  const rawSaleAmount =
     input.saleAmount === undefined
       ? existing.saleAmount
       : input.saleAmount;
+  const saleAmount = entryType === 'expense' ? null : rawSaleAmount;
 
   const otherExpenses =
     input.otherExpenses ?? existing.otherExpenses;
 
   const investedAt = input.investedAt ?? existing.investedAt;
 
-  validatePositiveAmount(amount);
   validateDate(investedAt);
-
-  if (saleAmount !== null) {
-    validatePositiveAmount(saleAmount);
-  }
-
-  validateNonNegativeAmount(otherExpenses);
+  validateContributionAmounts(entryType, amount, saleAmount, otherExpenses);
 
   const updated: InvestmentContributionRecord = {
     ...existing,
+    entryType,
     amount,
     saleAmount,
     otherExpenses,

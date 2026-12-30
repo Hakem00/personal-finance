@@ -405,12 +405,6 @@ export default function SettingsScreen() {
           />
         }
       >
-        <View style={styles.topNavRow}>
-          <Pressable onPress={handleBack} style={styles.backButton}>
-            <Text style={styles.backText}>‹ กลับไปหน้าภาพรวม</Text>
-          </Pressable>
-        </View>
-
         <Text style={styles.eyebrow}>SETTINGS</Text>
         <Text style={styles.title}>ตั้งค่าการใช้งาน</Text>
         <Text style={styles.subtitle}>
@@ -990,7 +984,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   topNavRow: {

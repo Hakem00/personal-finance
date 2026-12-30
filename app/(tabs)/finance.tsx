@@ -19,15 +19,15 @@ const menus = [
   },
   {
     icon: '◧',
-    title: 'หนี้สิน',
-    description: 'จัดการหนี้สิน การชำระ และหลักฐานการชำระ',
+    title: 'หนี้สิน & ให้ยืมเงิน',
+    description: 'จัดการหนี้ที่เราติดคนอื่น การให้ยืมเงิน และหลักฐานการชำระ',
     route: '/liabilities',
     accent: T.amber,
   },
   {
     icon: '◉',
     title: 'การลงทุน',
-    description: 'จัดการหุ้น การให้กู้ยืม จำนำ ธุรกิจ และอสังหาริมทรัพย์',
+    description: 'จัดการหุ้น รับจำนำ ธุรกิจ อสังหาริมทรัพย์ และอื่น ๆ',
     route: '/investments',
     accent: T.info,
   },
@@ -121,7 +121,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 48,
   },
   backButton: {

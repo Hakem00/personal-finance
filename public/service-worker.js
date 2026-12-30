@@ -1,6 +1,6 @@
 const BASE_PATH = '/personal-finance/';
 const CACHE_PREFIX = 'pfn-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v5`;
+const CACHE_NAME = `${CACHE_PREFIX}v23`;
 
 const APP_SHELL = [
   BASE_PATH,
@@ -83,10 +83,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests: Network-first with offline fallback to cached route or App Shell.
+  // Navigation requests: Network-first (bypassing browser HTTP cache) with offline fallback.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-cache' })
         .then(async (response) => {
           if (response.ok) {
             const cache = await caches.open(CACHE_NAME);

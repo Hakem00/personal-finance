@@ -20,10 +20,16 @@ import {
 
 import {
   getLiabilityPayments,
-  createLiabilityPayment,
-  updateLiabilityPayment,
-  deleteLiabilityPayment,
 } from '../../../src/db/repositories/liability-payments';
+
+import {
+  addLiabilityPayment,
+  editLiabilityPayment,
+  removeLiabilityPayment,
+} from '../../../src/services/liabilities';
+
+import { hasLinkedTransaction } from '../../../src/services/transaction-links';
+import { SyncTransactionToggle } from '../../../src/components/SyncTransactionToggle';
 
 import {
   getLiabilityPaymentImages,
@@ -244,6 +250,7 @@ export default function LiabilityDetailScreen() {
   const [paidAt, setPaidAt] = useState(
     new Date().toISOString().slice(0, 10),
   );
+  const [syncToTransactions, setSyncToTransactions] = useState(true);
   const [pendingImages, setPendingImages] = useState<PendingUploadImage[]>([]);
 
   const [previewImage, setPreviewImage] = useState<PreviewModalState | null>(
@@ -392,7 +399,12 @@ export default function LiabilityDetailScreen() {
     0,
   );
 
+  const isLending = (liability?.direction ?? 'owed_by_me') === 'owed_to_me';
   const initialAmount = liability?.initialAmount ?? 0;
+  const principalAmount = liability?.principalAmount ?? initialAmount;
+  const extraAmount = isLending
+    ? Math.max(0, initialAmount - principalAmount)
+    : 0;
   const remainingAmount = initialAmount - totalPaid;
 
   const progress =
@@ -413,6 +425,7 @@ export default function LiabilityDetailScreen() {
     setAmount('');
     setNote('');
     setPaidAt(new Date().toISOString().slice(0, 10));
+    setSyncToTransactions(true);
     setModalError(null);
     setScreenError(null);
     setModalVisible(true);
@@ -424,9 +437,16 @@ export default function LiabilityDetailScreen() {
     setAmount((payment.amount / 100).toFixed(2));
     setNote(payment.note ?? '');
     setPaidAt(payment.paidAt.slice(0, 10));
+    setSyncToTransactions(false);
     setModalError(null);
     setScreenError(null);
     setModalVisible(true);
+
+    if (payment.id != null) {
+      void hasLinkedTransaction('liability_payment', payment.id)
+        .then((linked) => setSyncToTransactions(linked))
+        .catch(() => {});
+    }
   }
 
   function handlePickImagesForModal() {
@@ -540,7 +560,11 @@ export default function LiabilityDetailScreen() {
     const amountInSatang = parseMoney(amount);
 
     if (amountInSatang === null) {
-      setModalError('กรุณากรอกยอดชำระให้ถูกต้อง');
+      setModalError(
+        isLending
+          ? 'กรุณากรอกยอดที่ได้รับคืนให้ถูกต้อง'
+          : 'กรุณากรอกยอดชำระให้ถูกต้อง',
+      );
       return;
     }
 
@@ -551,7 +575,11 @@ export default function LiabilityDetailScreen() {
       Number.isNaN(date.getTime()) ||
       date.toISOString().slice(0, 10) !== paidAt
     ) {
-      setModalError('กรุณาระบุวันที่ชำระให้ถูกต้อง (YYYY-MM-DD)');
+      setModalError(
+        isLending
+          ? 'กรุณาระบุวันที่รับเงินคืนให้ถูกต้อง (YYYY-MM-DD)'
+          : 'กรุณาระบุวันที่ชำระให้ถูกต้อง (YYYY-MM-DD)',
+      );
       return;
     }
 
@@ -563,7 +591,9 @@ export default function LiabilityDetailScreen() {
       initialAmount
     ) {
       setModalError(
-        `ยอดชำระรวมต้องไม่เกิน ${formatMoney(initialAmount)} บาท`,
+        isLending
+          ? `ยอดรับคืนรวมต้องไม่เกิน ${formatMoney(initialAmount)} บาท`
+          : `ยอดชำระรวมต้องไม่เกิน ${formatMoney(initialAmount)} บาท`,
       );
       return;
     }
@@ -582,13 +612,18 @@ export default function LiabilityDetailScreen() {
       };
 
       if (editingPayment?.id != null) {
-        await updateLiabilityPayment(editingPayment.id, input);
+        await editLiabilityPayment(editingPayment.id, input, {
+          syncToTransactions,
+        });
         savedPaymentId = editingPayment.id;
       } else {
-        const created = await createLiabilityPayment({
-          liabilityId,
-          ...input,
-        });
+        const created = await addLiabilityPayment(
+          {
+            liabilityId,
+            ...input,
+          },
+          { syncToTransactions },
+        );
         savedPaymentId = created.id ?? null;
       }
 
@@ -635,7 +670,7 @@ export default function LiabilityDetailScreen() {
     setScreenError(null);
 
     try {
-      await deleteLiabilityPayment(deletePaymentTarget.id);
+      await removeLiabilityPayment(deletePaymentTarget.id);
       setDeletePaymentTarget(null);
       await loadData();
     } catch (error) {
@@ -721,11 +756,24 @@ export default function LiabilityDetailScreen() {
           />
         }
       >
-        <Pressable onPress={() => router.navigate('/liabilities' as never)}>
-          <Text style={styles.backText}>‹ กลับไปหน้ารายการหนี้สิน</Text>
-        </Pressable>
-
-        <Text style={styles.heading}>{liability.creditor}</Text>
+        <View style={styles.headingRow}>
+          <Text style={styles.heading}>{liability.creditor}</Text>
+          <View
+            style={[
+              styles.dirBadge,
+              isLending ? styles.dirBadgeLending : styles.dirBadgeDebt,
+            ]}
+          >
+            <Text
+              style={[
+                styles.dirBadgeText,
+                { color: isLending ? COLORS.primary : COLORS.red },
+              ]}
+            >
+              {isLending ? 'ให้ยืม' : 'หนี้สิน'}
+            </Text>
+          </View>
+        </View>
 
         {!!liability.note && (
           <Text style={styles.muted}>{liability.note}</Text>
@@ -741,26 +789,75 @@ export default function LiabilityDetailScreen() {
         )}
 
         <View style={styles.summaryCard}>
-          <Text style={styles.summaryLabel}>ยอดหนี้คงเหลือ</Text>
-          <Text style={styles.remainingAmount}>
+          <Text style={styles.summaryLabel}>
+            {isLending ? 'ยอดรอรับคืนคงเหลือ' : 'ยอดหนี้คงเหลือ'}
+          </Text>
+          <Text
+            style={[
+              styles.remainingAmount,
+              remainingAmount <= 0
+                ? { color: COLORS.green }
+                : isLending
+                  ? { color: COLORS.primary }
+                  : null,
+            ]}
+          >
             {formatMoney(remainingAmount)} บาท
           </Text>
 
           <View style={styles.divider} />
 
-          <View style={styles.summaryRow}>
-            <Text style={styles.muted}>ยอดหนี้เริ่มต้น</Text>
-            <Text style={styles.value}>
-              {formatMoney(initialAmount)} บาท
-            </Text>
-          </View>
+          {isLending ? (
+            <>
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>เงินต้นที่ให้ยืม</Text>
+                <Text style={styles.value}>
+                  {formatMoney(principalAmount)} บาท
+                </Text>
+              </View>
 
-          <View style={styles.summaryRow}>
-            <Text style={styles.muted}>ชำระแล้ว</Text>
-            <Text style={styles.green}>
-              {formatMoney(totalPaid)} บาท
-            </Text>
-          </View>
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>รูปแบบการคืน</Text>
+                <Text style={styles.value}>
+                  {liability.interestRate != null && liability.interestRate > 0
+                    ? `คิดเป็น ${liability.interestRate}% (+${formatMoney(extraAmount)} บาท)`
+                    : extraAmount > 0
+                      ? `กำหนดยอดคืน (+${formatMoney(extraAmount)} บาท)`
+                      : 'ยืมเท่าไหร่คืนเท่านั้น'}
+                </Text>
+              </View>
+
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>ยอดที่ต้องคืนทั้งหมด</Text>
+                <Text style={styles.value}>
+                  {formatMoney(initialAmount)} บาท
+                </Text>
+              </View>
+
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>ได้รับคืนแล้ว</Text>
+                <Text style={styles.green}>
+                  {formatMoney(totalPaid)} บาท
+                </Text>
+              </View>
+            </>
+          ) : (
+            <>
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>ยอดหนี้เริ่มต้น</Text>
+                <Text style={styles.value}>
+                  {formatMoney(initialAmount)} บาท
+                </Text>
+              </View>
+
+              <View style={styles.summaryRow}>
+                <Text style={styles.muted}>ชำระแล้ว</Text>
+                <Text style={styles.green}>
+                  {formatMoney(totalPaid)} บาท
+                </Text>
+              </View>
+            </>
+          )}
 
           <View style={styles.progressBackground}>
             <View
@@ -772,15 +869,17 @@ export default function LiabilityDetailScreen() {
           </View>
 
           <Text style={styles.progressText}>
-            ชำระแล้ว {progress.toFixed(1)}%
+            {isLending ? 'ได้รับคืนแล้ว' : 'ชำระแล้ว'} {progress.toFixed(1)}%
           </Text>
         </View>
 
         <View style={styles.sectionHeader}>
           <View>
-            <Text style={styles.sectionTitle}>ประวัติการชำระ</Text>
+            <Text style={styles.sectionTitle}>
+              {isLending ? 'ประวัติการรับเงินคืน' : 'ประวัติการชำระ'}
+            </Text>
             <Text style={styles.muted}>
-              {payments.length} รายการ
+              {payments.length} {isLending ? 'งวด' : 'รายการ'}
             </Text>
           </View>
 
@@ -792,14 +891,18 @@ export default function LiabilityDetailScreen() {
             onPress={openAddModal}
             disabled={remainingAmount <= 0}
           >
-            <Text style={styles.buttonText}>+ เพิ่มรายการ</Text>
+            <Text style={styles.buttonText}>
+              {isLending ? '+ บันทึกรับเงินคืน' : '+ เพิ่มรายการ'}
+            </Text>
           </Pressable>
         </View>
 
         {payments.length === 0 ? (
           <View style={styles.emptyCard}>
             <Text style={styles.muted}>
-              ยังไม่มีประวัติการชำระ
+              {isLending
+                ? 'ยังไม่มีประวัติการรับเงินคืน'
+                : 'ยังไม่มีประวัติการชำระ'}
             </Text>
           </View>
         ) : (
@@ -951,11 +1054,17 @@ export default function LiabilityDetailScreen() {
             >
               <Text style={styles.sectionTitle}>
                 {editingPayment
-                  ? 'แก้ไขประวัติการชำระ'
-                  : 'เพิ่มประวัติการชำระ'}
+                  ? isLending
+                    ? 'แก้ไขประวัติการรับเงินคืน'
+                    : 'แก้ไขประวัติการชำระ'
+                  : isLending
+                    ? 'บันทึกรับเงินคืน'
+                    : 'เพิ่มประวัติการชำระ'}
               </Text>
 
-              <Text style={styles.label}>จำนวนเงิน (บาท)</Text>
+              <Text style={styles.label}>
+                {isLending ? 'จำนวนเงินที่ได้รับคืน (บาท)' : 'จำนวนเงิน (บาท)'}
+              </Text>
               <TextInput
                 value={amount}
                 onChangeText={setAmount}
@@ -965,14 +1074,66 @@ export default function LiabilityDetailScreen() {
                 style={styles.input}
               />
 
-              <Text style={styles.label}>วันที่ชำระ (YYYY-MM-DD)</Text>
-              <TextInput
-                value={paidAt}
-                onChangeText={setPaidAt}
-                placeholder="2026-12-25"
-                placeholderTextColor={COLORS.muted}
-                style={styles.input}
-              />
+              {(() => {
+                const maxRemaining =
+                  initialAmount - (totalPaid - (editingPayment?.amount ?? 0));
+                if (maxRemaining <= 0) return null;
+                return (
+                  <Pressable
+                    onPress={() => setAmount((maxRemaining / 100).toFixed(2))}
+                    style={styles.quickFillChip}
+                  >
+                    <Text style={styles.quickFillChipText}>
+                      เติมยอดคงเหลือทั้งหมด (฿{formatMoney(maxRemaining)})
+                    </Text>
+                  </Pressable>
+                );
+              })()}
+
+              <View style={styles.dateHeaderRow}>
+                <Text style={styles.labelNoMargin}>
+                  {isLending ? 'วันที่รับเงินคืน' : 'วันที่ชำระ'}
+                </Text>
+                <Pressable
+                  onPress={() => setPaidAt(new Date().toISOString().slice(0, 10))}
+                  style={styles.todayChip}
+                >
+                  <Text style={styles.todayChipText}>วันนี้</Text>
+                </Pressable>
+              </View>
+              {Platform.OS === 'web' ? (
+                React.createElement('input', {
+                  type: 'date',
+                  value: paidAt,
+                  onChange: (event: { target: { value: string } }) => {
+                    if (event.target.value) {
+                      setPaidAt(event.target.value);
+                    }
+                  },
+                  style: {
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    backgroundColor: COLORS.input,
+                    color: COLORS.text,
+                    border: `1px solid ${COLORS.border}`,
+                    borderRadius: 10,
+                    padding: '12px 13px',
+                    fontSize: 15,
+                    fontFamily: 'inherit',
+                    outline: 'none',
+                    colorScheme: 'dark',
+                    cursor: 'pointer',
+                  },
+                })
+              ) : (
+                <TextInput
+                  value={paidAt}
+                  onChangeText={setPaidAt}
+                  placeholder="2026-12-25"
+                  placeholderTextColor={COLORS.muted}
+                  style={styles.input}
+                />
+              )}
 
               <Text style={styles.label}>บันทึกเพิ่มเติม</Text>
               <TextInput
@@ -982,6 +1143,17 @@ export default function LiabilityDetailScreen() {
                 placeholderTextColor={COLORS.muted}
                 multiline
                 style={[styles.input, styles.noteInput]}
+              />
+
+              <SyncTransactionToggle
+                value={syncToTransactions}
+                onChange={setSyncToTransactions}
+                disabled={saving}
+                hint={
+                  isLending
+                    ? 'บันทึกยอดที่ได้รับคืนนี้เป็นรายรับในหน้ารายรับ-รายจ่าย'
+                    : 'บันทึกยอดชำระหนี้นี้เป็นรายจ่ายในหน้ารายรับ-รายจ่าย'
+                }
               />
 
               <View style={styles.modalImagesHeader}>
@@ -1117,7 +1289,7 @@ export default function LiabilityDetailScreen() {
                   onPress={closePaymentModal}
                   disabled={saving}
                 >
-                  <Text style={styles.buttonText}>ยกเลิก</Text>
+                  <Text style={styles.cancelButtonText}>ยกเลิก</Text>
                 </Pressable>
 
                 <Pressable
@@ -1126,7 +1298,7 @@ export default function LiabilityDetailScreen() {
                   disabled={saving}
                 >
                   {saving ? (
-                    <ActivityIndicator color="#FFFFFF" />
+                    <ActivityIndicator color="#000000" />
                   ) : (
                     <Text style={styles.buttonText}>บันทึก</Text>
                   )}
@@ -1163,7 +1335,7 @@ export default function LiabilityDetailScreen() {
                 onPress={() => setPreviewImage(null)}
                 style={styles.cancelButton}
               >
-                <Text style={styles.buttonText}>ปิด</Text>
+                <Text style={styles.cancelButtonText}>ปิด</Text>
               </Pressable>
             </View>
 
@@ -1195,7 +1367,7 @@ export default function LiabilityDetailScreen() {
                     }}
                     style={styles.deleteConfirmButton}
                   >
-                    <Text style={styles.buttonText}>ลบรูปภาพนี้</Text>
+                    <Text style={styles.deleteConfirmButtonText}>ลบรูปภาพนี้</Text>
                   </Pressable>
                 </View>
               )}
@@ -1213,9 +1385,14 @@ export default function LiabilityDetailScreen() {
       >
         <View style={styles.modalOverlay}>
           <View style={styles.confirmCard}>
-            <Text style={styles.sectionTitle}>ยืนยันการลบประวัติการชำระ</Text>
+            <Text style={styles.sectionTitle}>
+              {isLending
+                ? 'ยืนยันการลบประวัติการรับเงินคืน'
+                : 'ยืนยันการลบประวัติการชำระ'}
+            </Text>
             <Text style={styles.confirmText}>
-              ต้องการลบรายการชำระ{' '}
+              ต้องการลบรายการ
+              {isLending ? 'รับเงินคืน ' : 'ชำระ '}
               {deletePaymentTarget
                 ? `${formatMoney(deletePaymentTarget.amount)} บาท`
                 : ''}{' '}
@@ -1231,7 +1408,7 @@ export default function LiabilityDetailScreen() {
                 onPress={() => setDeletePaymentTarget(null)}
                 disabled={deleting}
               >
-                <Text style={styles.buttonText}>ยกเลิก</Text>
+                <Text style={styles.cancelButtonText}>ยกเลิก</Text>
               </Pressable>
 
               <Pressable
@@ -1242,7 +1419,7 @@ export default function LiabilityDetailScreen() {
                 {deleting ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.buttonText}>ยืนยันลบ</Text>
+                  <Text style={styles.deleteConfirmButtonText}>ยืนยันลบ</Text>
                 )}
               </Pressable>
             </View>
@@ -1274,7 +1451,7 @@ export default function LiabilityDetailScreen() {
                 onPress={() => setDeleteImageTarget(null)}
                 disabled={deleting}
               >
-                <Text style={styles.buttonText}>ยกเลิก</Text>
+                <Text style={styles.cancelButtonText}>ยกเลิก</Text>
               </Pressable>
 
               <Pressable
@@ -1285,7 +1462,7 @@ export default function LiabilityDetailScreen() {
                 {deleting ? (
                   <ActivityIndicator color="#FFFFFF" />
                 ) : (
-                  <Text style={styles.buttonText}>ยืนยันลบ</Text>
+                  <Text style={styles.deleteConfirmButtonText}>ยืนยันลบ</Text>
                 )}
               </Pressable>
             </View>
@@ -1306,6 +1483,7 @@ const styles = StyleSheet.create({
     maxWidth: 850,
     alignSelf: 'center',
     padding: 20,
+    paddingTop: '10%',
     paddingBottom: 48,
   },
   center: {
@@ -1321,11 +1499,35 @@ const styles = StyleSheet.create({
     fontSize: 14,
     marginBottom: 20,
   },
+  headingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginBottom: 8,
+  },
   heading: {
     color: COLORS.text,
     fontSize: 25,
     fontWeight: '700',
-    marginBottom: 8,
+  },
+  dirBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  dirBadgeDebt: {
+    borderColor: 'rgba(244, 63, 94, 0.4)',
+    backgroundColor: 'rgba(244, 63, 94, 0.12)',
+  },
+  dirBadgeLending: {
+    borderColor: 'rgba(232, 204, 111, 0.45)',
+    backgroundColor: 'rgba(232, 204, 111, 0.12)',
+  },
+  dirBadgeText: {
+    fontSize: 11,
+    fontWeight: '700',
   },
   muted: {
     color: COLORS.muted,
@@ -1688,6 +1890,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  cancelButtonText: {
+    color: COLORS.text,
+    fontWeight: '600',
+    fontSize: 13,
+  },
   deleteConfirmButton: {
     backgroundColor: '#BE123C',
     paddingHorizontal: 16,
@@ -1695,6 +1902,46 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  deleteConfirmButtonText: {
+    color: '#FFFFFF',
+    fontWeight: '700',
+    fontSize: 13,
+  },
+  quickFillChip: {
+    alignSelf: 'flex-start',
+    marginTop: 8,
+    backgroundColor: 'rgba(232, 204, 111, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 204, 111, 0.35)',
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  quickFillChipText: {
+    color: COLORS.primary,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  dateHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 18,
+    marginBottom: 8,
+  },
+  todayChip: {
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  todayChipText: {
+    color: COLORS.green,
+    fontSize: 11,
+    fontWeight: '700',
   },
   previewOverlay: {
     flex: 1,

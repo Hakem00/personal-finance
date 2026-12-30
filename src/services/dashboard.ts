@@ -30,10 +30,9 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
     getEmergencyFundWithSummary(),
   ]);
 
-  const remainingLiabilities = liabilities.reduce(
-    (total, item) => total + item.remainingAmount,
-    0
-  );
+  const remainingLiabilities = liabilities
+    .filter((item) => (item.direction ?? 'owed_by_me') !== 'owed_to_me')
+    .reduce((total, item) => total + item.remainingAmount, 0);
 
   const currentInvestmentValue = investments.reduce(
     (total, item) => total + item.summary.currentValue,

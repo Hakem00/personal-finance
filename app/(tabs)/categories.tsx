@@ -171,10 +171,6 @@ export default function CategoriesScreen() {
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Pressable onPress={handleBack} style={styles.backButton}>
-          <Text style={styles.backText}>‹ กลับไปหน้าการเงิน</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>PERSONAL FINANCE</Text>
         <Text style={styles.title}>หมวดหมู่ธุรกรรม</Text>
         <Text style={styles.subtitle}>จัดการหมวดหมู่รายรับและรายจ่าย</Text>
@@ -426,7 +422,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 110,
   },
   backButton: {

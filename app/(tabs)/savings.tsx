@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 
+import { SyncTransactionToggle } from '../../src/components/SyncTransactionToggle';
 import {
   addSavingsContribution,
   addSavingsGoal,
@@ -109,6 +110,7 @@ export default function SavingsScreen() {
   const [initialSaved, setInitialSaved] = useState('');
   const [initialDate, setInitialDate] = useState(getToday());
   const [note, setNote] = useState('');
+  const [syncToTransactions, setSyncToTransactions] = useState(true);
 
   const [deleteTarget, setDeleteTarget] =
     useState<SavingsGoalWithSummary | null>(null);
@@ -196,6 +198,7 @@ export default function SavingsScreen() {
     setInitialSaved('');
     setInitialDate(getToday());
     setNote('');
+    setSyncToTransactions(true);
     setModalError(null);
   }
 
@@ -273,12 +276,15 @@ export default function SavingsScreen() {
 
         if (initialSavedSatang !== null && initialDateIso) {
           try {
-            await addSavingsContribution({
-              savingsGoalId: createdId,
-              amount: initialSavedSatang,
-              contributedAt: initialDateIso,
-              note: 'ยอดออมเริ่มต้น',
-            });
+            await addSavingsContribution(
+              {
+                savingsGoalId: createdId,
+                amount: initialSavedSatang,
+                contributedAt: initialDateIso,
+                note: 'ยอดออมเริ่มต้น',
+              },
+              { syncToTransactions },
+            );
           } catch (subErr) {
             setModalVisible(false);
             resetForm();
@@ -344,10 +350,6 @@ export default function SavingsScreen() {
           />
         }
       >
-        <Pressable onPress={() => router.navigate('/finance' as never)}>
-          <Text style={styles.backText}>‹ กลับไปหน้าการเงิน</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>SAVINGS</Text>
         <Text style={styles.title}>เงินออม</Text>
         <Text style={styles.subtitle}>
@@ -692,6 +694,13 @@ export default function SavingsScreen() {
                           style={styles.input}
                         />
                       )}
+
+                      <SyncTransactionToggle
+                        value={syncToTransactions}
+                        onChange={setSyncToTransactions}
+                        disabled={saving}
+                        hint="บันทึกยอดออมเริ่มต้นนี้เป็นรายจ่ายในหน้ารายรับ-รายจ่าย (ปิดได้หากเป็นยอดออมเก่า)"
+                      />
                     </>
                   )}
                 </>
@@ -793,7 +802,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   backText: {

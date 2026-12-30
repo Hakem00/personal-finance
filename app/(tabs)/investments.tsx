@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
+  Image,
   Modal,
   Platform,
   Pressable,
@@ -14,6 +15,15 @@ import {
 } from 'react-native';
 
 import {
+  addAttachment,
+  createAttachmentUrl,
+  getAttachmentsForOwner,
+  removeAttachment,
+  revokeAttachmentUrl,
+} from '../../src/services/attachments';
+
+import { SyncTransactionToggle } from '../../src/components/SyncTransactionToggle';
+import {
   addInvestment,
   addInvestmentBusinessRound,
   addInvestmentContribution,
@@ -24,13 +34,16 @@ import {
 } from '../../src/services/investments';
 
 import {
+  ACTIVE_INVESTMENT_TYPE_LIST,
+  buildPercentInterestPreview,
   detectLendingInterestMode,
+  getDueStatusInfo,
+  getInterestModeOptions,
   getInvestmentTypeConfig,
   getLendingInterestDisplayInfo,
   INVESTMENT_TYPE_LIST,
   LENDING_INTEREST_METHOD_FIXED,
   LENDING_INTEREST_METHOD_NONE,
-  LENDING_INTEREST_MODE_OPTIONS,
   type LendingInterestMode,
 } from '../../src/constants/investment-types';
 
@@ -141,6 +154,86 @@ function validateIsoDateInput(dateStr: string): string | null {
   return date.toISOString();
 }
 
+interface PendingContractFile {
+  tempId: string;
+  file: File;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  previewUrl: string | null;
+}
+
+interface ExistingContractFile {
+  id: number;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  previewUrl: string | null;
+}
+
+function openContractFilePicker(onFilesSelected: (files: File[]) => void): boolean {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') {
+    return false;
+  }
+
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = 'image/*,application/pdf,.pdf';
+  input.multiple = true;
+  input.style.display = 'none';
+
+  let handled = false;
+  const cleanup = () => {
+    if (input.parentNode) {
+      input.parentNode.removeChild(input);
+    }
+  };
+
+  input.addEventListener(
+    'change',
+    () => {
+      if (handled) return;
+      handled = true;
+      const selected = input.files ? Array.from(input.files) : [];
+      cleanup();
+      onFilesSelected(selected);
+    },
+    { once: true },
+  );
+
+  input.addEventListener(
+    'cancel',
+    () => {
+      if (handled) return;
+      handled = true;
+      cleanup();
+    },
+    { once: true },
+  );
+
+  document.body.appendChild(input);
+  input.click();
+  return true;
+}
+
+function isAllowedContractFile(file: File): boolean {
+  if (!(file instanceof Blob) || file.size <= 0) return false;
+  const mime = (file.type || '').toLowerCase();
+  const lowerName = (file.name || '').toLowerCase();
+  return (
+    mime.startsWith('image/') ||
+    mime === 'application/pdf' ||
+    lowerName.endsWith('.pdf')
+  );
+}
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 function hasRecordedActivity(item: InvestmentWithSummary): boolean {
   return (
     item.summary.totalInvested > 0 ||
@@ -168,6 +261,7 @@ export default function InvestmentsScreen() {
   const [type, setType] = useState<InvestmentType>('stocks');
   const [initialAmount, setInitialAmount] = useState('');
   const [initialRevenue, setInitialRevenue] = useState('');
+  const [initialExpenses, setInitialExpenses] = useState('');
   const [initialDate, setInitialDate] = useState(getToday());
   const [counterparty, setCounterparty] = useState('');
   const [collateral, setCollateral] = useState('');
@@ -179,11 +273,37 @@ export default function InvestmentsScreen() {
   const [dueAt, setDueAt] = useState('');
   const [details, setDetails] = useState('');
   const [note, setNote] = useState('');
+  const [syncToTransactions, setSyncToTransactions] = useState(true);
+  const [pendingContracts, setPendingContracts] = useState<
+    PendingContractFile[]
+  >([]);
+  const [existingContracts, setExistingContracts] = useState<
+    ExistingContractFile[]
+  >([]);
 
   const [deleteTarget, setDeleteTarget] =
     useState<InvestmentWithSummary | null>(null);
 
   const hasLoadedOnceRef = useRef(false);
+  const contractUrlsRef = useRef<string[]>([]);
+
+  const clearContractPreviews = useCallback(() => {
+    for (const url of contractUrlsRef.current) {
+      revokeAttachmentUrl(url);
+    }
+    contractUrlsRef.current = [];
+    setPendingContracts([]);
+    setExistingContracts([]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      for (const url of contractUrlsRef.current) {
+        revokeAttachmentUrl(url);
+      }
+      contractUrlsRef.current = [];
+    };
+  }, []);
 
   const loadData = useCallback(async (isRefresh = false, silent = false) => {
     if (isRefresh) {
@@ -262,6 +382,7 @@ export default function InvestmentsScreen() {
     setType('stocks');
     setInitialAmount('');
     setInitialRevenue('');
+    setInitialExpenses('');
     setInitialDate(getToday());
     setCounterparty('');
     setCollateral('');
@@ -272,12 +393,15 @@ export default function InvestmentsScreen() {
     setDueAt('');
     setDetails('');
     setNote('');
+    setSyncToTransactions(true);
+    clearContractPreviews();
     setTypeDropdownOpen(false);
     setModalError(null);
   }
 
   function closeModal() {
     if (saving) return;
+    clearContractPreviews();
     setModalVisible(false);
     setTypeDropdownOpen(false);
     setModalError(null);
@@ -285,7 +409,7 @@ export default function InvestmentsScreen() {
 
   function openAddForm() {
     resetForm();
-    if (filter !== 'all') {
+    if (filter !== 'all' && filter !== 'lending') {
       setType(filter);
     }
     setModalVisible(true);
@@ -294,16 +418,19 @@ export default function InvestmentsScreen() {
   function openEditForm(item: InvestmentWithSummary) {
     if (item.id === undefined) return;
 
+    const itemCfg = getInvestmentTypeConfig(item.type);
+
     setEditingItem(item);
     setName(item.name);
     setType(item.type);
     setInitialAmount('');
     setInitialRevenue('');
+    setInitialExpenses('');
     setInitialDate(getToday());
     setCounterparty(item.counterparty ?? '');
     setCollateral(item.collateral ?? '');
 
-    if (item.type === 'lending') {
+    if (itemCfg.showInterest) {
       const detectedMode = detectLendingInterestMode(
         item.interestMethod,
         item.interestRate,
@@ -334,20 +461,134 @@ export default function InvestmentsScreen() {
     } else {
       setLendingMode('percent');
       setFixedRepaymentAmount('');
-      setInterestRate(
-        item.interestRate !== null && item.interestRate !== undefined
-          ? String(item.interestRate)
-          : '',
-      );
-      setInterestMethod(item.interestMethod ?? '');
+      setInterestRate('');
+      setInterestMethod('');
     }
 
     setDueAt(toDateInput(item.dueAt));
     setDetails(item.details ?? '');
     setNote(item.note ?? '');
+    clearContractPreviews();
     setTypeDropdownOpen(false);
     setModalError(null);
     setModalVisible(true);
+
+    if (item.type === 'pawn' && item.id != null) {
+      void (async () => {
+        try {
+          const attachments = await getAttachmentsForOwner(
+            'investment',
+            item.id!,
+          );
+          const mapped: ExistingContractFile[] = attachments
+            .filter((att) => att.id != null)
+            .map((att) => {
+              let previewUrl: string | null = null;
+              if (att.blob instanceof Blob && att.blob.size > 0) {
+                try {
+                  previewUrl = createAttachmentUrl(att.blob);
+                  contractUrlsRef.current.push(previewUrl);
+                } catch {
+                  previewUrl = null;
+                }
+              }
+              return {
+                id: att.id!,
+                fileName: att.fileName,
+                mimeType: att.mimeType,
+                size: att.size,
+                previewUrl,
+              };
+            });
+          setExistingContracts(mapped);
+        } catch {
+          // Ignore non-critical preview load failures in modal
+        }
+      })();
+    }
+  }
+
+  function handlePickContractFiles() {
+    setModalError(null);
+    const opened = openContractFilePicker((files) => {
+      if (files.length === 0) return;
+
+      const validFiles: File[] = [];
+      let skipped = 0;
+
+      for (const file of files) {
+        if (isAllowedContractFile(file)) {
+          validFiles.push(file);
+        } else {
+          skipped += 1;
+        }
+      }
+
+      if (skipped > 0) {
+        setModalError(
+          validFiles.length > 0
+            ? `ข้าม ${skipped} ไฟล์ (รองรับเฉพาะรูปภาพและไฟล์ PDF)`
+            : 'รองรับเฉพาะไฟล์รูปภาพหรือไฟล์ PDF สำหรับหนังสือสัญญาเท่านั้น',
+        );
+      }
+
+      if (validFiles.length === 0) return;
+
+      const nextPending: PendingContractFile[] = validFiles.map((file) => {
+        const mimeType =
+          file.type ||
+          (file.name.toLowerCase().endsWith('.pdf')
+            ? 'application/pdf'
+            : 'image/jpeg');
+        let previewUrl: string | null = null;
+        try {
+          previewUrl = createAttachmentUrl(file);
+          contractUrlsRef.current.push(previewUrl);
+        } catch {
+          previewUrl = null;
+        }
+        return {
+          tempId: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+          file,
+          fileName: file.name?.trim() || `contract-${Date.now()}`,
+          mimeType,
+          size: file.size,
+          previewUrl,
+        };
+      });
+
+      setPendingContracts((prev) => [...prev, ...nextPending]);
+    });
+
+    if (!opened) {
+      setModalError('การแนบไฟล์รองรับการใช้งานบนเบราว์เซอร์ PWA');
+    }
+  }
+
+  function removePendingContract(tempId: string) {
+    setPendingContracts((prev) => {
+      const target = prev.find((item) => item.tempId === tempId);
+      if (target?.previewUrl) {
+        revokeAttachmentUrl(target.previewUrl);
+        contractUrlsRef.current = contractUrlsRef.current.filter(
+          (url) => url !== target.previewUrl,
+        );
+      }
+      return prev.filter((item) => item.tempId !== tempId);
+    });
+  }
+
+  async function handleRemoveExistingContract(attachmentId: number) {
+    try {
+      await removeAttachment(attachmentId);
+      setExistingContracts((prev) =>
+        prev.filter((item) => item.id !== attachmentId),
+      );
+    } catch (err) {
+      setModalError(
+        err instanceof Error ? err.message : 'ไม่สามารถลบไฟล์หนังสือสัญญาได้',
+      );
+    }
   }
 
   function handleSelectType(nextType: InvestmentType) {
@@ -357,6 +598,7 @@ export default function InvestmentsScreen() {
     }
 
     const nextCfg = getInvestmentTypeConfig(nextType);
+    const prevCfg = getInvestmentTypeConfig(type);
     setType(nextType);
     setTypeDropdownOpen(false);
     setModalError(null);
@@ -364,15 +606,23 @@ export default function InvestmentsScreen() {
     if (nextType !== 'business') {
       setInitialRevenue('');
     }
+    if (!nextCfg.showInitialExpenses) {
+      setInitialExpenses('');
+    }
+    if (!nextCfg.showDetails) {
+      setDetails('');
+    }
     if (!nextCfg.showCollateral) setCollateral('');
     if (!nextCfg.showInterest) {
       setLendingMode('percent');
       setFixedRepaymentAmount('');
       setInterestRate('');
       setInterestMethod('');
-    } else if (nextType === 'lending') {
+    } else if (!prevCfg.showInterest) {
       setLendingMode('percent');
       setFixedRepaymentAmount('');
+      setInterestRate('');
+      setInterestMethod('');
     }
     if (!nextCfg.showDueAt) setDueAt('');
   }
@@ -381,6 +631,10 @@ export default function InvestmentsScreen() {
     editingItem !== null && hasRecordedActivity(editingItem);
 
   const selectedTypeConfig = getInvestmentTypeConfig(type);
+  const interestModeOptions = useMemo(
+    () => getInterestModeOptions(type),
+    [type],
+  );
 
   async function handleSave() {
     if (saving) return;
@@ -389,13 +643,15 @@ export default function InvestmentsScreen() {
 
     const cleanName = name.trim();
     if (!cleanName) {
-      setModalError('กรุณาระบุชื่อการลงทุน');
+      const cleanFieldLabel = selectedTypeConfig.nameLabel.replace(' *', '');
+      setModalError(`กรุณาระบุ${cleanFieldLabel}`);
       return;
     }
 
-    // Validate initial amount & date when creating a new investment
+    // Validate initial amount, expenses & date when creating a new investment
     let initialAmountSatang: number | null = null;
     let initialRevenueSatang = 0;
+    let initialExpensesSatang = 0;
     let initialDateIso: string | null = null;
 
     if (editingItem === null) {
@@ -420,15 +676,32 @@ export default function InvestmentsScreen() {
       } else {
         const parsedAmt = parsePositiveMoney(initialAmount);
         if (parsedAmt === null) {
-          setModalError('กรุณาระบุจำนวนเงินลงทุนเริ่มต้นให้ถูกต้อง (มากกว่า 0)');
+          const cleanAmountLabel = selectedTypeConfig.initialAmountLabel.replace(
+            ' (บาท) *',
+            '',
+          );
+          setModalError(`กรุณาระบุ${cleanAmountLabel}ให้ถูกต้อง (มากกว่า 0)`);
           return;
         }
         initialAmountSatang = parsedAmt;
       }
 
+      if (selectedTypeConfig.showInitialExpenses) {
+        const parsedExp = parseNonNegativeMoney(initialExpenses);
+        if (parsedExp === null) {
+          const cleanExpLabel = selectedTypeConfig.initialExpensesLabel.replace(
+            ' (บาท)',
+            '',
+          );
+          setModalError(`${cleanExpLabel}ต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป`);
+          return;
+        }
+        initialExpensesSatang = parsedExp;
+      }
+
       initialDateIso = validateIsoDateInput(initialDate);
       if (!initialDateIso) {
-        setModalError('กรุณาเลือกวันที่ลงทุนให้ถูกต้อง');
+        setModalError('กรุณาเลือกวันที่ให้ถูกต้อง');
         return;
       }
     }
@@ -448,45 +721,34 @@ export default function InvestmentsScreen() {
     let parsedInterestMethod: string | null = null;
 
     if (selectedTypeConfig.showInterest) {
-      if (type === 'lending') {
-        if (lendingMode === 'none') {
-          parsedInterestRate = 0;
-          parsedInterestMethod = LENDING_INTEREST_METHOD_NONE;
-        } else if (lendingMode === 'fixed_amount') {
-          const parsedRepaymentSatang =
-            parsePositiveMoney(fixedRepaymentAmount);
-          if (parsedRepaymentSatang === null) {
-            setModalError(
-              'กรุณาระบุยอดที่ต้องการให้จ่ายคืนทั้งหมดให้ถูกต้อง (มากกว่า 0)',
-            );
-            return;
-          }
-
-          if (
-            editingItem === null &&
-            initialAmountSatang !== null &&
-            parsedRepaymentSatang < initialAmountSatang
-          ) {
-            setModalError(
-              'ยอดที่ต้องการให้จ่ายคืนต้องไม่น้อยกว่ายอดเงินต้นที่ปล่อยกู้',
-            );
-            return;
-          }
-
-          parsedInterestRate = parsedRepaymentSatang / 100;
-          parsedInterestMethod = LENDING_INTEREST_METHOD_FIXED;
-        } else {
-          const rawRate = interestRate.trim();
-          if (rawRate !== '') {
-            const numericRate = Number(rawRate.replace(/,/g, ''));
-            if (!Number.isFinite(numericRate) || numericRate < 0) {
-              setModalError('อัตราดอกเบี้ยต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป');
-              return;
-            }
-            parsedInterestRate = numericRate;
-          }
-          parsedInterestMethod = interestMethod.trim() || null;
+      if (lendingMode === 'none') {
+        parsedInterestRate = 0;
+        parsedInterestMethod = LENDING_INTEREST_METHOD_NONE;
+      } else if (lendingMode === 'fixed_amount') {
+        const parsedRepaymentSatang =
+          parsePositiveMoney(fixedRepaymentAmount);
+        if (parsedRepaymentSatang === null) {
+          const cleanFixedLabel = selectedTypeConfig.fixedRepaymentLabel.replace(
+            ' (บาท) *',
+            '',
+          );
+          setModalError(`กรุณาระบุ${cleanFixedLabel}ให้ถูกต้อง (มากกว่า 0)`);
+          return;
         }
+
+        if (
+          editingItem === null &&
+          initialAmountSatang !== null &&
+          parsedRepaymentSatang < initialAmountSatang
+        ) {
+          setModalError(
+            `ยอด${selectedTypeConfig.repaymentVerb}ต้องไม่น้อยกว่ายอดเงินต้น`,
+          );
+          return;
+        }
+
+        parsedInterestRate = parsedRepaymentSatang / 100;
+        parsedInterestMethod = LENDING_INTEREST_METHOD_FIXED;
       } else {
         const rawRate = interestRate.trim();
         if (rawRate !== '') {
@@ -533,38 +795,49 @@ export default function InvestmentsScreen() {
           ? parsedInterestMethod
           : null,
         dueAt: selectedTypeConfig.showDueAt ? parsedDueAt : null,
-        details: details.trim() || null,
+        details: selectedTypeConfig.showDetails
+          ? details.trim() || null
+          : null,
         note: note.trim() || null,
       };
+
+      let targetInvestmentId: number | null = editingItem?.id ?? null;
 
       if (editingItem?.id !== undefined) {
         await editInvestment(editingItem.id, input);
       } else {
         const created = await addInvestment(input);
+        targetInvestmentId = created.id ?? null;
 
         if (created.id != null && initialDateIso) {
           try {
             if (type === 'business') {
               if ((initialAmountSatang ?? 0) > 0 || initialRevenueSatang > 0) {
-                await addInvestmentBusinessRound({
-                  investmentId: created.id,
-                  roundName: 'รอบเริ่มต้น',
-                  occurredAt: initialDateIso,
-                  costAmount: initialAmountSatang ?? 0,
-                  revenueAmount: initialRevenueSatang,
-                  otherExpenses: 0,
-                  note: null,
-                });
+                await addInvestmentBusinessRound(
+                  {
+                    investmentId: created.id,
+                    roundName: 'รอบเริ่มต้น',
+                    occurredAt: initialDateIso,
+                    costAmount: initialAmountSatang ?? 0,
+                    revenueAmount: initialRevenueSatang,
+                    otherExpenses: 0,
+                    note: null,
+                  },
+                  { syncToTransactions },
+                );
               }
             } else if (initialAmountSatang && initialAmountSatang > 0) {
-              await addInvestmentContribution({
-                investmentId: created.id,
-                amount: initialAmountSatang,
-                saleAmount: null,
-                otherExpenses: 0,
-                investedAt: initialDateIso,
-                note: 'ยอดเริ่มต้น',
-              });
+              await addInvestmentContribution(
+                {
+                  investmentId: created.id,
+                  amount: initialAmountSatang,
+                  saleAmount: null,
+                  otherExpenses: initialExpensesSatang,
+                  investedAt: initialDateIso,
+                  note: type === 'stocks' ? note.trim() || null : 'ยอดเริ่มต้น',
+                },
+                { syncToTransactions },
+              );
             }
           } catch (subErr) {
             setModalVisible(false);
@@ -577,6 +850,34 @@ export default function InvestmentsScreen() {
             );
             return;
           }
+        }
+      }
+
+      if (
+        type === 'pawn' &&
+        targetInvestmentId != null &&
+        pendingContracts.length > 0
+      ) {
+        try {
+          for (const item of pendingContracts) {
+            await addAttachment({
+              ownerType: 'investment',
+              ownerId: targetInvestmentId,
+              fileName: item.fileName,
+              mimeType: item.mimeType,
+              blob: item.file,
+            });
+          }
+        } catch (attErr) {
+          setModalVisible(false);
+          resetForm();
+          await loadData(true);
+          setScreenError(
+            attErr instanceof Error
+              ? `บันทึกรายการรับจำนำแล้ว แต่แนบไฟล์สัญญาไม่ครบ: ${attErr.message}`
+              : 'บันทึกรายการรับจำนำแล้ว แต่ไม่สามารถแนบไฟล์สัญญาบางรายการได้',
+          );
+          return;
         }
       }
 
@@ -631,14 +932,10 @@ export default function InvestmentsScreen() {
           />
         }
       >
-        <Pressable onPress={() => router.navigate('/finance' as never)}>
-          <Text style={styles.backText}>‹ กลับไปหน้าการเงิน</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>INVESTMENTS</Text>
         <Text style={styles.title}>การลงทุน</Text>
         <Text style={styles.subtitle}>
-          ติดตามพอร์ตการลงทุน เงินลงทุนย่อย รอบธุรกิจ และสรุปผลตอบแทน
+          ติดตามหุ้น รับจำนำ ธุรกิจ อสังหาริมทรัพย์ และสรุปผลตอบแทน (การให้ยืมเงินย้ายไปจัดการในหน้าหนี้สินแล้ว)
         </Text>
 
         {!!screenError && (
@@ -733,7 +1030,10 @@ export default function InvestmentsScreen() {
             </Text>
           </Pressable>
 
-          {INVESTMENT_TYPE_LIST.map((option) => {
+          {(items.some((i) => i.type === 'lending')
+            ? INVESTMENT_TYPE_LIST
+            : ACTIVE_INVESTMENT_TYPE_LIST
+          ).map((option) => {
             const active = filter === option.value;
             const count = items.filter(
               (item) => item.type === option.value,
@@ -754,7 +1054,10 @@ export default function InvestmentsScreen() {
                     active && styles.filterTextActive,
                   ]}
                 >
-                  {option.label} ({count})
+                  {option.value === 'lending'
+                    ? `${option.label} (เดิม)`
+                    : option.label}{' '}
+                  ({count})
                 </Text>
               </Pressable>
             );
@@ -778,6 +1081,14 @@ export default function InvestmentsScreen() {
           filteredItems.map((item, index) => {
             const cfg = getInvestmentTypeConfig(item.type);
             const isPositive = item.summary.profitLoss >= 0;
+            const isBusiness = item.type === 'business';
+            const dueStatus = cfg.showDueAt
+              ? getDueStatusInfo(item.dueAt, item.summary.outstanding)
+              : null;
+            const isSettled =
+              !isBusiness &&
+              item.summary.totalInvested > 0 &&
+              item.summary.outstanding === 0;
 
             const metaParts: string[] = [];
             if (cfg.showCounterparty && item.counterparty) {
@@ -787,19 +1098,14 @@ export default function InvestmentsScreen() {
               metaParts.push(`${cfg.collateralLabel}: ${item.collateral}`);
             }
             if (cfg.showInterest) {
-              if (item.type === 'lending') {
-                const lendingInfo = getLendingInterestDisplayInfo(
-                  item.interestRate,
-                  item.interestMethod,
-                  item.summary.totalInvested,
-                );
-                if (lendingInfo.cardSummary) {
-                  metaParts.push(lendingInfo.cardSummary);
-                }
-              } else if (item.interestRate !== null) {
-                metaParts.push(
-                  `ดอกเบี้ย ${item.interestRate}%${item.interestMethod ? ` (${item.interestMethod})` : ''}`,
-                );
+              const interestInfo = getLendingInterestDisplayInfo(
+                item.interestRate,
+                item.interestMethod,
+                item.summary.totalInvested,
+                item.type,
+              );
+              if (interestInfo.cardSummary) {
+                metaParts.push(interestInfo.cardSummary);
               }
             }
             if (cfg.showDueAt && item.dueAt) {
@@ -837,6 +1143,44 @@ export default function InvestmentsScreen() {
                           {cfg.label}
                         </Text>
                       </View>
+
+                      {dueStatus ? (
+                        <View
+                          style={[
+                            styles.statusPill,
+                            dueStatus.tone === 'overdue'
+                              ? styles.statusPillOverdue
+                              : styles.statusPillSoon,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              {
+                                color:
+                                  dueStatus.tone === 'overdue'
+                                    ? COLORS.red
+                                    : COLORS.amber,
+                              },
+                            ]}
+                          >
+                            {dueStatus.text}
+                          </Text>
+                        </View>
+                      ) : isSettled && cfg.settledBadgeLabel ? (
+                        <View
+                          style={[styles.statusPill, styles.statusPillSettled]}
+                        >
+                          <Text
+                            style={[
+                              styles.statusPillText,
+                              { color: COLORS.green },
+                            ]}
+                          >
+                            {cfg.settledBadgeLabel}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
 
                     {metaParts.length > 0 && (
@@ -888,6 +1232,12 @@ export default function InvestmentsScreen() {
                     {cfg.investedLabel} ฿
                     {formatMoney(item.summary.totalInvested)}
                   </Text>
+                  {!isBusiness && item.summary.outstanding > 0 && (
+                    <Text style={styles.detailText}>
+                      {cfg.outstandingLabel} ฿
+                      {formatMoney(item.summary.outstanding)}
+                    </Text>
+                  )}
                   <Text style={styles.detailText}>
                     {cfg.returnedLabel} ฿
                     {formatMoney(item.summary.totalReturned)}
@@ -974,7 +1324,10 @@ export default function InvestmentsScreen() {
 
               {typeDropdownOpen && (
                 <View style={styles.dropdownMenu}>
-                  {INVESTMENT_TYPE_LIST.map((option, idx) => {
+                  {(editingItem?.type === 'lending'
+                    ? INVESTMENT_TYPE_LIST
+                    : ACTIVE_INVESTMENT_TYPE_LIST
+                  ).map((option, idx, list) => {
                     const active = type === option.value;
                     const disabledOption =
                       editingItem !== null &&
@@ -989,8 +1342,7 @@ export default function InvestmentsScreen() {
                         onPress={() => handleSelectType(option.value)}
                         style={[
                           styles.dropdownItem,
-                          idx === INVESTMENT_TYPE_LIST.length - 1 &&
-                            styles.dropdownItemLast,
+                          idx === list.length - 1 && styles.dropdownItemLast,
                           active && styles.dropdownItemActive,
                           disabledOption && { opacity: 0.4 },
                         ]}
@@ -1041,7 +1393,7 @@ export default function InvestmentsScreen() {
                     style={styles.input}
                   />
 
-                  {type === 'business' && (
+                  {type === 'business' ? (
                     <>
                       <Text style={styles.fieldLabel}>
                         รายรับเริ่มต้น (บาท) (ไม่บังคับ)
@@ -1055,7 +1407,23 @@ export default function InvestmentsScreen() {
                         style={styles.input}
                       />
                     </>
-                  )}
+                  ) : selectedTypeConfig.showInitialExpenses ? (
+                    <>
+                      <Text style={styles.fieldLabel}>
+                        {selectedTypeConfig.initialExpensesLabel}
+                      </Text>
+                      <TextInput
+                        value={initialExpenses}
+                        onChangeText={setInitialExpenses}
+                        placeholder={
+                          selectedTypeConfig.initialExpensesPlaceholder
+                        }
+                        placeholderTextColor={COLORS.muted}
+                        keyboardType="decimal-pad"
+                        style={styles.input}
+                      />
+                    </>
+                  ) : null}
 
                   <View style={styles.dateLabelRow}>
                     <Text style={styles.fieldLabelInline}>
@@ -1141,47 +1509,42 @@ export default function InvestmentsScreen() {
 
               {selectedTypeConfig.showInterest && (
                 <>
-                  {type === 'lending' && (
-                    <>
-                      <Text style={styles.fieldLabel}>รูปแบบการคิดผลตอบแทน</Text>
-                      <View style={styles.lendingModeRow}>
-                        {LENDING_INTEREST_MODE_OPTIONS.map((option) => {
-                          const active = lendingMode === option.value;
-                          return (
-                            <Pressable
-                              key={option.value}
-                              onPress={() => {
-                                setLendingMode(option.value);
-                                setModalError(null);
-                              }}
-                              style={[
-                                styles.lendingModeButton,
-                                active && styles.lendingModeButtonActive,
-                              ]}
-                            >
-                              <Text
-                                style={[
-                                  styles.lendingModeText,
-                                  active && styles.lendingModeTextActive,
-                                ]}
-                              >
-                                {option.label}
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
-                      </View>
-                      <Text style={styles.typeDescription}>
-                        {
-                          LENDING_INTEREST_MODE_OPTIONS.find(
-                            (o) => o.value === lendingMode,
-                          )?.hint
-                        }
-                      </Text>
-                    </>
-                  )}
+                  <Text style={styles.fieldLabel}>รูปแบบการคิดผลตอบแทน</Text>
+                  <View style={styles.lendingModeRow}>
+                    {interestModeOptions.map((option) => {
+                      const active = lendingMode === option.value;
+                      return (
+                        <Pressable
+                          key={option.value}
+                          onPress={() => {
+                            setLendingMode(option.value);
+                            setModalError(null);
+                          }}
+                          style={[
+                            styles.lendingModeButton,
+                            active && styles.lendingModeButtonActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.lendingModeText,
+                              active && styles.lendingModeTextActive,
+                            ]}
+                          >
+                            {option.label}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.typeDescription}>
+                    {
+                      interestModeOptions.find((o) => o.value === lendingMode)
+                        ?.hint
+                    }
+                  </Text>
 
-                  {(type !== 'lending' || lendingMode === 'percent') && (
+                  {lendingMode === 'percent' && (
                     <>
                       <View style={styles.twoColRow}>
                         <View style={{ flex: 1 }}>
@@ -1243,13 +1606,52 @@ export default function InvestmentsScreen() {
                           )}
                         </View>
                       )}
+
+                      {(() => {
+                        const rawRate = interestRate.trim();
+                        if (!rawRate) return null;
+                        const numericRate = Number(rawRate.replace(/,/g, ''));
+                        const baseSatang =
+                          editingItem === null
+                            ? parsePositiveMoney(initialAmount)
+                            : editingItem.summary.totalInvested > 0
+                              ? editingItem.summary.totalInvested
+                              : null;
+                        if (baseSatang === null) return null;
+                        const extraFeeSatang =
+                          type === 'pawn'
+                            ? editingItem === null
+                              ? (parseNonNegativeMoney(initialExpenses) ?? 0)
+                              : editingItem.summary.totalExpenses
+                            : 0;
+                        const preview = buildPercentInterestPreview(
+                          baseSatang,
+                          numericRate,
+                          interestMethod,
+                          selectedTypeConfig.repaymentVerb,
+                          extraFeeSatang,
+                        );
+                        if (!preview) return null;
+                        return (
+                          <View style={styles.lendingSummaryBox}>
+                            <Text style={styles.lendingSummaryTitle}>
+                              {preview.title}
+                            </Text>
+                            <Text style={styles.lendingSummaryText}>
+                              {preview.detail}
+                            </Text>
+                          </View>
+                        );
+                      })()}
                     </>
                   )}
 
-                  {type === 'lending' && lendingMode === 'none' && (
+                  {lendingMode === 'none' && (
                     <View style={styles.lendingSummaryBox}>
                       <Text style={styles.lendingSummaryTitle}>
-                        ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น)
+                        {type === 'pawn'
+                          ? 'ไม่คิดเพิ่ม (รับจำนำเท่าไหร่ไถ่เท่านั้น)'
+                          : 'ไม่คิดเพิ่ม (ยืมเท่าไหร่คืนเท่านั้น)'}
                       </Text>
                       <Text style={styles.lendingSummaryText}>
                         {(() => {
@@ -1259,25 +1661,39 @@ export default function InvestmentsScreen() {
                               : editingItem.summary.totalInvested > 0
                                 ? editingItem.summary.totalInvested
                                 : null;
+                          const extraFeeSatang =
+                            type === 'pawn'
+                              ? editingItem === null
+                                ? (parseNonNegativeMoney(initialExpenses) ?? 0)
+                                : editingItem.summary.totalExpenses
+                              : 0;
 
                           if (baseSatang !== null) {
-                            return `ยอดที่ต้องจ่ายคืนทั้งหมด: ฿${formatMoney(baseSatang)} (ดอกเบี้ย ฿0.00)`;
+                            const totalSatang = baseSatang + extraFeeSatang;
+                            if (extraFeeSatang > 0) {
+                              return `ยอด${selectedTypeConfig.repaymentVerb}รวมทั้งหมด: ฿${formatMoney(totalSatang)} (เงินต้น ฿${formatMoney(baseSatang)} + ค่าใช้จ่ายอื่น ฿${formatMoney(extraFeeSatang)})`;
+                            }
+                            return `ยอด${selectedTypeConfig.repaymentVerb}ทั้งหมด: ฿${formatMoney(baseSatang)} (ดอกเบี้ย ฿0.00)`;
                           }
-                          return 'ไม่คิดดอกเบี้ยหรือค่าตอบแทนเพิ่มเติม ผู้กู้คืนเฉพาะเงินต้นตามจำนวนที่ยืม';
+                          return type === 'pawn'
+                            ? 'ไม่คิดดอกเบี้ยรับจำนำเพิ่มเติม ไถ่ถอนเฉพาะเงินต้น (รวมค่าใช้จ่ายอื่นหากมี)'
+                            : 'ไม่คิดดอกเบี้ยหรือค่าตอบแทนเพิ่มเติม ผู้กู้คืนเฉพาะเงินต้นตามจำนวนที่ยืม';
                         })()}
                       </Text>
                     </View>
                   )}
 
-                  {type === 'lending' && lendingMode === 'fixed_amount' && (
+                  {lendingMode === 'fixed_amount' && (
                     <>
                       <Text style={styles.fieldLabel}>
-                        ยอดที่ต้องการให้จ่ายคืนทั้งหมด (บาท) *
+                        {selectedTypeConfig.fixedRepaymentLabel}
                       </Text>
                       <TextInput
                         value={fixedRepaymentAmount}
                         onChangeText={setFixedRepaymentAmount}
-                        placeholder="เช่น ยืม 10000 ต้องการให้จ่าย 10300 ให้กรอก 10300"
+                        placeholder={
+                          selectedTypeConfig.fixedRepaymentPlaceholder
+                        }
                         placeholderTextColor={COLORS.muted}
                         keyboardType="decimal-pad"
                         style={styles.input}
@@ -1292,6 +1708,12 @@ export default function InvestmentsScreen() {
                             : editingItem.summary.totalInvested > 0
                               ? editingItem.summary.totalInvested
                               : null;
+                        const extraFeeSatang =
+                          type === 'pawn'
+                            ? editingItem === null
+                              ? (parseNonNegativeMoney(initialExpenses) ?? 0)
+                              : editingItem.summary.totalExpenses
+                            : 0;
 
                         if (repaymentSatang === null) return null;
 
@@ -1299,20 +1721,36 @@ export default function InvestmentsScreen() {
                           baseSatang !== null
                             ? repaymentSatang - baseSatang
                             : null;
+                        const isUnder = diffSatang !== null && diffSatang < 0;
+                        const grandTotalSatang =
+                          repaymentSatang + extraFeeSatang;
 
                         return (
                           <View style={styles.lendingSummaryBox}>
                             <Text style={styles.lendingSummaryTitle}>
-                              สรุปยอดจ่ายคืนที่กำหนด
+                              สรุปยอด{selectedTypeConfig.repaymentVerb}ที่กำหนด
                             </Text>
-                            <Text style={styles.lendingSummaryText}>
+                            <Text
+                              style={[
+                                styles.lendingSummaryText,
+                                isUnder && { color: COLORS.red },
+                              ]}
+                            >
                               {baseSatang !== null
-                                ? `ยืม ฿${formatMoney(baseSatang)} → จ่ายคืน ฿${formatMoney(repaymentSatang)}${
+                                ? `เงินต้น ฿${formatMoney(baseSatang)} → ${selectedTypeConfig.repaymentVerb} ฿${formatMoney(repaymentSatang)}${
                                     diffSatang !== null && diffSatang >= 0
                                       ? ` (คิดเพิ่ม +฿${formatMoney(diffSatang)})`
                                       : ' (น้อยกว่ายอดเงินต้น)'
+                                  }${
+                                    extraFeeSatang > 0
+                                      ? ` + ค่าใช้จ่ายอื่น ฿${formatMoney(extraFeeSatang)} = รวมต้องจ่าย ฿${formatMoney(grandTotalSatang)}`
+                                      : ''
                                   }`
-                                : `ยอดที่กำหนดให้จ่ายคืนทั้งหมด: ฿${formatMoney(repaymentSatang)}`}
+                                : `ยอด${selectedTypeConfig.repaymentVerb}ที่กำหนดทั้งหมด: ฿${formatMoney(grandTotalSatang)}${
+                                    extraFeeSatang > 0
+                                      ? ` (รวมค่าใช้จ่ายอื่น ฿${formatMoney(extraFeeSatang)})`
+                                      : ''
+                                  }`}
                             </Text>
                           </View>
                         );
@@ -1372,17 +1810,129 @@ export default function InvestmentsScreen() {
                 </>
               )}
 
-              <Text style={styles.fieldLabel}>
-                {selectedTypeConfig.detailsLabel}
-              </Text>
-              <TextInput
-                value={details}
-                onChangeText={setDetails}
-                placeholder={selectedTypeConfig.detailsPlaceholder}
-                placeholderTextColor={COLORS.muted}
-                multiline
-                style={[styles.input, styles.noteInput]}
-              />
+              {selectedTypeConfig.showDetails && (
+                <>
+                  <Text style={styles.fieldLabel}>
+                    {selectedTypeConfig.detailsLabel}
+                  </Text>
+                  <TextInput
+                    value={details}
+                    onChangeText={setDetails}
+                    placeholder={selectedTypeConfig.detailsPlaceholder}
+                    placeholderTextColor={COLORS.muted}
+                    multiline
+                    style={[styles.input, styles.noteInput]}
+                  />
+                </>
+              )}
+
+              {type === 'pawn' && (
+                <View style={styles.contractSection}>
+                  <View style={styles.contractHeader}>
+                    <Text style={styles.fieldLabelInline}>
+                      หนังสือสัญญาจำนำ (รูปภาพ / PDF)
+                    </Text>
+                    <Pressable
+                      onPress={handlePickContractFiles}
+                      disabled={saving}
+                      style={styles.contractPickButton}
+                    >
+                      <Text style={styles.contractPickButtonText}>
+                        + แนบหนังสือสัญญา
+                      </Text>
+                    </Pressable>
+                  </View>
+
+                  {existingContracts.length === 0 &&
+                  pendingContracts.length === 0 ? (
+                    <Text style={styles.contractEmptyHint}>
+                      สามารถแนบรูปถ่ายหนังสือสัญญาหรือไฟล์ PDF ได้หลายไฟล์
+                    </Text>
+                  ) : (
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={styles.contractThumbRow}
+                    >
+                      {existingContracts.map((item) => {
+                        const isImage = item.mimeType.startsWith('image/');
+                        return (
+                          <View
+                            key={`saved-${item.id}`}
+                            style={styles.contractThumbCard}
+                          >
+                            {isImage && item.previewUrl ? (
+                              <Image
+                                source={{ uri: item.previewUrl }}
+                                style={styles.contractThumbImage}
+                                resizeMode="cover"
+                              />
+                            ) : (
+                              <View style={styles.contractPdfThumb}>
+                                <Text style={styles.contractPdfLabel}>PDF</Text>
+                                <Text style={styles.contractPdfSize}>
+                                  {formatFileSize(item.size)}
+                                </Text>
+                              </View>
+                            )}
+                            <Pressable
+                              onPress={() =>
+                                void handleRemoveExistingContract(item.id)
+                              }
+                              style={styles.contractRemoveBadge}
+                            >
+                              <Text style={styles.contractRemoveText}>×</Text>
+                            </Pressable>
+                            <Text
+                              style={styles.contractThumbName}
+                              numberOfLines={1}
+                            >
+                              {item.fileName}
+                            </Text>
+                          </View>
+                        );
+                      })}
+
+                      {pendingContracts.map((item) => {
+                        const isImage = item.mimeType.startsWith('image/');
+                        return (
+                          <View
+                            key={item.tempId}
+                            style={styles.contractThumbCard}
+                          >
+                            {isImage && item.previewUrl ? (
+                              <Image
+                                source={{ uri: item.previewUrl }}
+                                style={styles.contractThumbImage}
+                                resizeMode="cover"
+                              />
+                            ) : (
+                              <View style={styles.contractPdfThumb}>
+                                <Text style={styles.contractPdfLabel}>PDF</Text>
+                                <Text style={styles.contractPdfSize}>
+                                  {formatFileSize(item.size)}
+                                </Text>
+                              </View>
+                            )}
+                            <Pressable
+                              onPress={() => removePendingContract(item.tempId)}
+                              style={styles.contractRemoveBadge}
+                            >
+                              <Text style={styles.contractRemoveText}>×</Text>
+                            </Pressable>
+                            <Text
+                              style={styles.contractThumbName}
+                              numberOfLines={1}
+                            >
+                              {item.fileName}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </ScrollView>
+                  )}
+                </View>
+              )}
 
               <Text style={styles.fieldLabel}>หมายเหตุ</Text>
               <TextInput
@@ -1393,6 +1943,19 @@ export default function InvestmentsScreen() {
                 multiline
                 style={[styles.input, styles.noteInput]}
               />
+
+              {editingItem === null && (
+                <SyncTransactionToggle
+                  value={syncToTransactions}
+                  onChange={setSyncToTransactions}
+                  disabled={saving}
+                  hint={
+                    type === 'business'
+                      ? 'บันทึกต้นทุนเป็นรายจ่ายและรายรับเริ่มต้นเป็นรายรับในหน้ารายรับ-รายจ่าย (ปิดได้หากบันทึกยอดเก่า)'
+                      : 'บันทึกยอดเงินลงทุนเริ่มต้นเป็นรายจ่ายในหน้ารายรับ-รายจ่าย (ปิดได้หากบันทึกยอดเก่า)'
+                  }
+                />
+              )}
 
               {!!modalError && (
                 <Text style={styles.errorText}>{modalError}</Text>
@@ -1476,7 +2039,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
   },
   backText: {
@@ -1689,6 +2252,28 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '700',
   },
+  statusPill: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+  },
+  statusPillOverdue: {
+    borderColor: 'rgba(244, 63, 94, 0.45)',
+    backgroundColor: 'rgba(244, 63, 94, 0.14)',
+  },
+  statusPillSoon: {
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+  },
+  statusPillSettled: {
+    borderColor: 'rgba(52, 211, 153, 0.4)',
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
+  },
+  statusPillText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
   metaText: {
     color: COLORS.muted,
     fontSize: 12,
@@ -1861,6 +2446,99 @@ const styles = StyleSheet.create({
   noteInput: {
     minHeight: 72,
     textAlignVertical: 'top',
+  },
+  contractSection: {
+    marginTop: 14,
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 12,
+    padding: 12,
+  },
+  contractHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  contractPickButton: {
+    backgroundColor: 'rgba(232, 204, 111, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(232, 204, 111, 0.4)',
+    borderRadius: 999,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+  },
+  contractPickButtonText: {
+    color: COLORS.gold,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  contractEmptyHint: {
+    color: COLORS.muted,
+    fontSize: 11,
+    marginTop: 8,
+  },
+  contractThumbRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 10,
+  },
+  contractThumbCard: {
+    width: 82,
+    position: 'relative',
+  },
+  contractThumbImage: {
+    width: 82,
+    height: 82,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  contractPdfThumb: {
+    width: 82,
+    height: 82,
+    borderRadius: 10,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: 'rgba(232, 204, 111, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+  },
+  contractPdfLabel: {
+    color: COLORS.gold,
+    fontSize: 14,
+    fontWeight: '800',
+  },
+  contractPdfSize: {
+    color: COLORS.muted,
+    fontSize: 10,
+  },
+  contractRemoveBadge: {
+    position: 'absolute',
+    top: 4,
+    right: 4,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    backgroundColor: 'rgba(0, 0, 0, 0.85)',
+    borderWidth: 1,
+    borderColor: COLORS.red,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  contractRemoveText: {
+    color: COLORS.red,
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 15,
+  },
+  contractThumbName: {
+    color: COLORS.muted,
+    fontSize: 10,
+    marginTop: 4,
   },
   twoColRow: {
     flexDirection: 'row',

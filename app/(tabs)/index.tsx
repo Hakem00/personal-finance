@@ -493,7 +493,7 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 28,
+    paddingTop: '10%',
     paddingBottom: 48,
   },
 

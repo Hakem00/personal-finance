@@ -32,6 +32,7 @@ const VALID_ATTACHMENT_OWNERS: AttachmentOwnerType[] = [
   'note',
   'diary',
   'liabilityPayment',
+  'investment',
 ];
 
 const FORBIDDEN_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -51,10 +52,13 @@ const MONETARY_STORE_RULES: Partial<
   Record<StoreName, { field: string; rule: MonetaryRuleKind }[]>
 > = {
   transactions: [{ field: 'amount', rule: 'positive' }],
-  liabilities: [{ field: 'initialAmount', rule: 'positive' }],
+  liabilities: [
+    { field: 'initialAmount', rule: 'positive' },
+    { field: 'principalAmount', rule: 'nullablePositive' },
+  ],
   liabilityPayments: [{ field: 'amount', rule: 'positive' }],
   investmentContributions: [
-    { field: 'amount', rule: 'positive' },
+    { field: 'amount', rule: 'nonNegative' },
     { field: 'saleAmount', rule: 'nullablePositive' },
     { field: 'otherExpenses', rule: 'nonNegative' },
   ],

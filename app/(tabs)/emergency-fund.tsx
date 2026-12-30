@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { router, useFocusEffect } from 'expo-router';
+import { useFocusEffect } from 'expo-router';
 import {
   ActivityIndicator,
   Modal,
@@ -13,13 +13,17 @@ import {
   View,
 } from 'react-native';
 
+import { SyncTransactionToggle } from '../../src/components/SyncTransactionToggle';
+import { hasLinkedTransaction } from '../../src/services/transaction-links';
 import {
   addEmergencyFund,
   addEmergencyFundTransaction,
   editEmergencyFund,
   editEmergencyFundTransaction,
+  getEmergencyFundDisplayName,
   getEmergencyFundHistory,
-  getEmergencyFundWithSummary,
+  getEmergencyFundsWithSummary,
+  removeEmergencyFund,
   removeEmergencyFundTransaction,
   type EmergencyFundTransaction,
   type EmergencyFundWithSummary,
@@ -131,9 +135,12 @@ function validateIsoDateInput(dateStr: string): string | null {
 }
 
 export default function EmergencyFundScreen() {
-  const [fund, setFund] = useState<EmergencyFundWithSummary | null>(null);
+  const [funds, setFunds] = useState<EmergencyFundWithSummary[]>([]);
   const [transactions, setTransactions] = useState<EmergencyFundTransaction[]>(
     [],
+  );
+  const [selectedFundFilter, setSelectedFundFilter] = useState<number | 'all'>(
+    'all',
   );
   const [filter, setFilter] = useState<FilterType>('all');
 
@@ -141,28 +148,37 @@ export default function EmergencyFundScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
   const [screenError, setScreenError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
-  // Target modal state
-  const [targetModalVisible, setTargetModalVisible] = useState(false);
+  // Topic (Add / Edit) modal
+  const [topicModalVisible, setTopicModalVisible] = useState(false);
+  const [editingFund, setEditingFund] =
+    useState<EmergencyFundWithSummary | null>(null);
+  const [topicNameInput, setTopicNameInput] = useState('');
   const [targetInput, setTargetInput] = useState('');
   const [initialDepositInput, setInitialDepositInput] = useState('');
   const [initialDateInput, setInitialDateInput] = useState(getToday());
+  const [initialSyncTx, setInitialSyncTx] = useState(true);
 
-  // Transaction modal state
+  // Deposit / Withdrawal modal
   const [txModalVisible, setTxModalVisible] = useState(false);
   const [editingTx, setEditingTx] = useState<EmergencyFundTransaction | null>(
     null,
   );
+  const [txFundId, setTxFundId] = useState<number | null>(null);
   const [txType, setTxType] = useState<TxType>('deposit');
   const [txAmount, setTxAmount] = useState('');
   const [txDate, setTxDate] = useState(getToday());
   const [txNote, setTxNote] = useState('');
+  const [txSyncToTransactions, setTxSyncToTransactions] = useState(true);
 
-  // Delete confirm modal state
-  const [deleteTarget, setDeleteTarget] =
+  // Delete targets
+  const [deleteTxTarget, setDeleteTxTarget] =
     useState<EmergencyFundTransaction | null>(null);
+  const [deleteFundTarget, setDeleteFundTarget] =
+    useState<EmergencyFundWithSummary | null>(null);
 
   const hasLoadedOnceRef = useRef(false);
 
@@ -176,17 +192,17 @@ export default function EmergencyFundScreen() {
     setScreenError(null);
 
     try {
-      const fundData = await getEmergencyFundWithSummary();
+      const [fundList, history] = await Promise.all([
+        getEmergencyFundsWithSummary(),
+        getEmergencyFundHistory(),
+      ]);
 
-      if (!fundData || fundData.id == null) {
-        setFund(null);
-        setTransactions([]);
-      } else {
-        const history = await getEmergencyFundHistory(fundData.id);
-        setFund(fundData);
-        setTransactions(history);
-      }
-
+      setFunds(fundList);
+      setTransactions(history);
+      setSelectedFundFilter((prev) => {
+        if (prev === 'all') return 'all';
+        return fundList.some((f) => f.id === prev) ? prev : 'all';
+      });
       hasLoadedOnceRef.current = true;
     } catch (err) {
       console.error('Load emergency fund error:', err);
@@ -207,45 +223,104 @@ export default function EmergencyFundScreen() {
     }, [loadData]),
   );
 
+  const fundById = useMemo(() => {
+    const map = new Map<number, EmergencyFundWithSummary>();
+    for (const f of funds) {
+      if (f.id != null) {
+        map.set(f.id, f);
+      }
+    }
+    return map;
+  }, [funds]);
+
+  const combinedSummary = useMemo(() => {
+    const targetAmount = funds.reduce(
+      (sum, f) => sum + f.summary.targetAmount,
+      0,
+    );
+    const totalDeposits = funds.reduce(
+      (sum, f) => sum + f.summary.totalDeposits,
+      0,
+    );
+    const totalWithdrawals = funds.reduce(
+      (sum, f) => sum + f.summary.totalWithdrawals,
+      0,
+    );
+    const currentBalance = totalDeposits - totalWithdrawals;
+    const remainingAmount = Math.max(targetAmount - currentBalance, 0);
+    const progressPercentage =
+      targetAmount > 0 ? (currentBalance / targetAmount) * 100 : 0;
+
+    return {
+      targetAmount,
+      totalDeposits,
+      totalWithdrawals,
+      currentBalance,
+      remainingAmount,
+      progressPercentage,
+    };
+  }, [funds]);
+
+  const topicScopedTransactions = useMemo(() => {
+    if (selectedFundFilter === 'all') return transactions;
+    return transactions.filter((t) => t.emergencyFundId === selectedFundFilter);
+  }, [transactions, selectedFundFilter]);
+
   const filteredTransactions = useMemo(() => {
-    if (filter === 'all') return transactions;
-    return transactions.filter((item) => item.type === filter);
-  }, [transactions, filter]);
+    if (filter === 'all') return topicScopedTransactions;
+    return topicScopedTransactions.filter((item) => item.type === filter);
+  }, [topicScopedTransactions, filter]);
 
   const depositCount = useMemo(
-    () => transactions.filter((item) => item.type === 'deposit').length,
-    [transactions],
+    () =>
+      topicScopedTransactions.filter((item) => item.type === 'deposit').length,
+    [topicScopedTransactions],
   );
-
   const withdrawalCount = useMemo(
-    () => transactions.filter((item) => item.type === 'withdrawal').length,
-    [transactions],
+    () =>
+      topicScopedTransactions.filter((item) => item.type === 'withdrawal')
+        .length,
+    [topicScopedTransactions],
   );
 
-  function handleBack() {
-    router.navigate('/finance' as never);
-  }
-
-  // Target modal helpers
-  function openTargetModal() {
-    setTargetInput(
-      fund ? (fund.targetAmount / 100).toFixed(2) : '',
-    );
+  // Topic modal helpers
+  function openAddTopicModal() {
+    setEditingFund(null);
+    setTopicNameInput('');
+    setTargetInput('');
     setInitialDepositInput('');
     setInitialDateInput(getToday());
+    setInitialSyncTx(true);
     setModalError(null);
-    setTargetModalVisible(true);
+    setTopicModalVisible(true);
   }
 
-  function closeTargetModal() {
+  function openEditTopicModal(fund: EmergencyFundWithSummary) {
+    setEditingFund(fund);
+    setTopicNameInput(getEmergencyFundDisplayName(fund));
+    setTargetInput((fund.targetAmount / 100).toFixed(2));
+    setInitialDepositInput('');
+    setInitialDateInput(getToday());
+    setInitialSyncTx(true);
+    setModalError(null);
+    setTopicModalVisible(true);
+  }
+
+  function closeTopicModal() {
     if (saving) return;
-    setTargetModalVisible(false);
+    setTopicModalVisible(false);
     setModalError(null);
   }
 
-  async function handleSaveTarget() {
+  async function handleSaveTopic() {
     if (saving) return;
     setModalError(null);
+
+    const cleanName = topicNameInput.trim();
+    if (!cleanName) {
+      setModalError('กรุณาระบุหัวข้อการสำรองฉุกเฉิน');
+      return;
+    }
 
     const targetSatang = parsePositiveMoney(targetInput);
     if (targetSatang === null) {
@@ -256,7 +331,7 @@ export default function EmergencyFundScreen() {
     let initialDepositSatang: number | null = null;
     let initialDateIso: string | null = null;
 
-    if (!fund && initialDepositInput.trim() !== '') {
+    if (!editingFund && initialDepositInput.trim() !== '') {
       const parsedInitial = parsePositiveMoney(initialDepositInput);
       if (parsedInitial === null) {
         setModalError('ยอดเงินสำรองตั้งต้นต้องเป็นตัวเลขที่มากกว่า 0');
@@ -274,67 +349,113 @@ export default function EmergencyFundScreen() {
     setSaving(true);
 
     try {
-      if (fund?.id != null) {
-        await editEmergencyFund(fund.id, { targetAmount: targetSatang });
+      if (editingFund?.id != null) {
+        await editEmergencyFund(editingFund.id, {
+          name: cleanName,
+          targetAmount: targetSatang,
+        });
       } else {
         const createdId = await addEmergencyFund({
+          name: cleanName,
           targetAmount: targetSatang,
         });
 
         if (initialDepositSatang !== null && initialDateIso) {
           try {
-            await addEmergencyFundTransaction({
-              emergencyFundId: createdId,
-              type: 'deposit',
-              amount: initialDepositSatang,
-              occurredAt: initialDateIso,
-              note: 'ยอดเงินสำรองตั้งต้น',
-            });
+            await addEmergencyFundTransaction(
+              {
+                emergencyFundId: createdId,
+                type: 'deposit',
+                amount: initialDepositSatang,
+                occurredAt: initialDateIso,
+                note: 'ยอดเงินสำรองตั้งต้น',
+              },
+              { syncToTransactions: initialSyncTx },
+            );
           } catch (subErr) {
-            setTargetModalVisible(false);
+            setTopicModalVisible(false);
             await loadData(true);
             setScreenError(
               subErr instanceof Error
-                ? `ตั้งเป้าหมายแล้ว แต่บันทึกยอดตั้งต้นไม่สำเร็จ: ${subErr.message}`
-                : 'ตั้งเป้าหมายแล้ว แต่บันทึกยอดตั้งต้นไม่สำเร็จ',
+                ? `สร้างหัวข้อสำรองแล้ว แต่บันทึกยอดตั้งต้นไม่สำเร็จ: ${subErr.message}`
+                : 'สร้างหัวข้อสำรองแล้ว แต่บันทึกยอดตั้งต้นไม่สำเร็จ',
             );
             return;
           }
         }
       }
 
-      setTargetModalVisible(false);
+      setTopicModalVisible(false);
       await loadData(true);
     } catch (err) {
       setModalError(
         err instanceof Error
           ? err.message
-          : 'ไม่สามารถบันทึกเป้าหมายกองทุนฉุกเฉินได้',
+          : 'ไม่สามารถบันทึกหัวข้อกองทุนฉุกเฉินได้',
       );
     } finally {
       setSaving(false);
     }
   }
 
+  async function handleConfirmDeleteFund() {
+    if (deleteFundTarget?.id == null || deleting) return;
+
+    setDeleting(true);
+    setScreenError(null);
+
+    try {
+      await removeEmergencyFund(deleteFundTarget.id);
+      setDeleteFundTarget(null);
+      await loadData(true);
+    } catch (err) {
+      setDeleteFundTarget(null);
+      setScreenError(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถลบหัวข้อกองทุนฉุกเฉินได้',
+      );
+    } finally {
+      setDeleting(false);
+    }
+  }
+
   // Transaction modal helpers
-  function openAddTransactionModal(initialType: TxType) {
+  function openAddTransactionModal(
+    initialType: TxType,
+    preferredFundId?: number,
+  ) {
+    const defaultId =
+      preferredFundId ??
+      (selectedFundFilter !== 'all' ? selectedFundFilter : funds[0]?.id ?? null);
+
     setEditingTx(null);
+    setTxFundId(defaultId);
     setTxType(initialType);
     setTxAmount('');
     setTxDate(getToday());
     setTxNote('');
+    setTxSyncToTransactions(true);
     setModalError(null);
     setTxModalVisible(true);
   }
 
   function openEditTransactionModal(item: EmergencyFundTransaction) {
     setEditingTx(item);
+    setTxFundId(item.emergencyFundId);
     setTxType(item.type);
     setTxAmount((item.amount / 100).toFixed(2));
     setTxDate(toDateInput(item.occurredAt));
     setTxNote(item.note ?? '');
+    setTxSyncToTransactions(false);
     setModalError(null);
     setTxModalVisible(true);
+
+    if (item.id != null) {
+      void hasLinkedTransaction('emergency_fund', item.id)
+        .then((linked) => setTxSyncToTransactions(linked))
+        .catch(() => {});
+    }
   }
 
   function closeTxModal() {
@@ -343,18 +464,21 @@ export default function EmergencyFundScreen() {
     setModalError(null);
   }
 
-  // Available balance excluding the transaction currently being edited
+  const activeTxFund = txFundId != null ? fundById.get(txFundId) ?? null : null;
+
   const balanceExcludingEditing = useMemo(() => {
-    const currentBalance = fund?.summary.currentBalance ?? 0;
-    if (!editingTx) return currentBalance;
+    const currentFundBalance = activeTxFund?.summary.currentBalance ?? 0;
+    if (!editingTx || editingTx.emergencyFundId !== txFundId) {
+      return currentFundBalance;
+    }
 
     return editingTx.type === 'deposit'
-      ? currentBalance - editingTx.amount
-      : currentBalance + editingTx.amount;
-  }, [fund, editingTx]);
+      ? currentFundBalance - editingTx.amount
+      : currentFundBalance + editingTx.amount;
+  }, [activeTxFund, editingTx, txFundId]);
 
   async function handleSaveTransaction() {
-    if (saving || fund?.id == null) return;
+    if (saving || txFundId == null) return;
     setModalError(null);
 
     const amountSatang = parsePositiveMoney(txAmount);
@@ -369,7 +493,6 @@ export default function EmergencyFundScreen() {
       return;
     }
 
-    // Balance validation (prevents negative balance on withdrawal OR deposit edit)
     const simulatedBalance =
       txType === 'deposit'
         ? balanceExcludingEditing + amountSatang
@@ -379,11 +502,11 @@ export default function EmergencyFundScreen() {
       if (txType === 'withdrawal') {
         const available = Math.max(balanceExcludingEditing, 0);
         setModalError(
-          `ยอดถอนเกินยอดเงินคงเหลือ (สามารถถอนได้สูงสุด ฿${formatMoney(available)})`,
+          `ยอดถอนเกินยอดเงินคงเหลือของหัวข้อนี้ (ถอนได้สูงสุด ฿${formatMoney(available)})`,
         );
       } else {
         setModalError(
-          'ไม่สามารถลดยอดฝากรายการนี้ได้ เนื่องจากจะทำให้ยอดคงเหลือกองทุนฉุกเฉินติดลบ',
+          'ไม่สามารถลดยอดฝากรายการนี้ได้ เนื่องจากจะทำให้ยอดคงเหลือของหัวข้อนี้ติดลบ',
         );
       }
       return;
@@ -400,12 +523,17 @@ export default function EmergencyFundScreen() {
       };
 
       if (editingTx?.id != null) {
-        await editEmergencyFundTransaction(editingTx.id, payload);
-      } else {
-        await addEmergencyFundTransaction({
-          emergencyFundId: fund.id,
-          ...payload,
+        await editEmergencyFundTransaction(editingTx.id, payload, {
+          syncToTransactions: txSyncToTransactions,
         });
+      } else {
+        await addEmergencyFundTransaction(
+          {
+            emergencyFundId: txFundId,
+            ...payload,
+          },
+          { syncToTransactions: txSyncToTransactions },
+        );
       }
 
       setTxModalVisible(false);
@@ -420,21 +548,23 @@ export default function EmergencyFundScreen() {
   }
 
   const deleteWouldCauseNegativeBalance = useMemo(() => {
-    if (!deleteTarget || !fund) return false;
+    if (!deleteTxTarget) return false;
+    const parentFund = fundById.get(deleteTxTarget.emergencyFundId);
+    if (!parentFund) return false;
     const simulated =
-      deleteTarget.type === 'deposit'
-        ? fund.summary.currentBalance - deleteTarget.amount
-        : fund.summary.currentBalance + deleteTarget.amount;
+      deleteTxTarget.type === 'deposit'
+        ? parentFund.summary.currentBalance - deleteTxTarget.amount
+        : parentFund.summary.currentBalance + deleteTxTarget.amount;
     return simulated < 0;
-  }, [deleteTarget, fund]);
+  }, [deleteTxTarget, fundById]);
 
-  async function handleConfirmDelete() {
-    if (deleteTarget?.id == null || deleting) return;
+  async function handleConfirmDeleteTx() {
+    if (deleteTxTarget?.id == null || deleting) return;
 
     if (deleteWouldCauseNegativeBalance) {
-      setDeleteTarget(null);
+      setDeleteTxTarget(null);
       setScreenError(
-        'ไม่สามารถลบรายการฝากนี้ได้ เนื่องจากจะทำให้ยอดคงเหลือกองทุนฉุกเฉินติดลบ',
+        'ไม่สามารถลบรายการฝากนี้ได้ เนื่องจากจะทำให้ยอดคงเหลือของหัวข้อนี้ติดลบ',
       );
       return;
     }
@@ -443,11 +573,11 @@ export default function EmergencyFundScreen() {
     setScreenError(null);
 
     try {
-      await removeEmergencyFundTransaction(deleteTarget.id);
-      setDeleteTarget(null);
+      await removeEmergencyFundTransaction(deleteTxTarget.id);
+      setDeleteTxTarget(null);
       await loadData(true);
     } catch (err) {
-      setDeleteTarget(null);
+      setDeleteTxTarget(null);
       setScreenError(
         err instanceof Error ? err.message : 'ไม่สามารถลบรายการได้',
       );
@@ -456,10 +586,13 @@ export default function EmergencyFundScreen() {
     }
   }
 
-  const currentBalance = fund?.summary.currentBalance ?? 0;
-  const progressPercentage = fund?.summary.progressPercentage ?? 0;
-  const barWidthPct = Math.min(Math.max(progressPercentage, 0), 100);
-  const isGoalReached = fund !== null && currentBalance >= fund.targetAmount;
+  const barWidthPct = Math.min(
+    Math.max(combinedSummary.progressPercentage, 0),
+    100,
+  );
+  const isGoalReached =
+    funds.length > 0 &&
+    combinedSummary.currentBalance >= combinedSummary.targetAmount;
 
   return (
     <View style={styles.container}>
@@ -474,14 +607,10 @@ export default function EmergencyFundScreen() {
           />
         }
       >
-        <Pressable onPress={handleBack} style={styles.backButton}>
-          <Text style={styles.backText}>‹ กลับไปหน้าการเงิน</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>EMERGENCY FUND</Text>
         <Text style={styles.title}>กองทุนฉุกเฉิน</Text>
         <Text style={styles.subtitle}>
-          ตั้งเป้าหมายเงินสำรอง ฝาก-ถอน และตรวจสอบยอดคงเหลือ
+          ตั้งหัวข้อการสำรองฉุกเฉินแยกตามวัตถุประสงค์ ฝาก-ถอน และติดตามความคืบหน้า
         </Text>
 
         {!!screenError && (
@@ -499,49 +628,41 @@ export default function EmergencyFundScreen() {
             size="large"
             style={styles.loader}
           />
-        ) : !fund ? (
+        ) : funds.length === 0 ? (
           <View style={styles.setupCard}>
             <Text style={styles.setupIcon}>◌</Text>
-            <Text style={styles.setupTitle}>ยังไม่ได้ตั้งเป้าหมายกองทุนฉุกเฉิน</Text>
+            <Text style={styles.setupTitle}>ยังไม่มีหัวข้อกองทุนฉุกเฉิน</Text>
             <Text style={styles.setupDescription}>
-              แนะนำให้สำรองเงินไว้ใช้จ่ายอย่างน้อย 3–6 เดือนสำหรับเหตุการณ์ไม่คาดฝัน
-              กดปุ่มด้านล่างเพื่อกำหนดยอดเป้าหมายและเริ่มสะสมเงินสำรอง
+              สามารถแยกหัวข้อสำรองได้หลายรายการ เช่น ค่ารักษาพยาบาล, สำรองตกงาน,
+              หรือค่าซ่อมรถฉุกเฉิน เพื่อจัดการเป้าหมายได้ชัดเจน
             </Text>
-            <Pressable onPress={openTargetModal} style={styles.primaryButton}>
+            <Pressable onPress={openAddTopicModal} style={styles.primaryButton}>
               <Text style={styles.primaryButtonText}>
-                + ตั้งเป้าหมายกองทุนฉุกเฉิน
+                + เพิ่มหัวข้อสำรองฉุกเฉิน
               </Text>
             </Pressable>
           </View>
         ) : (
           <>
+            {/* Combined Overview Card */}
             <View style={styles.summaryCard}>
-              <View style={styles.summaryHeaderRow}>
-                <Text style={styles.summaryLabel}>ยอดคงเหลือกองทุนฉุกเฉิน</Text>
-                <Pressable
-                  onPress={openTargetModal}
-                  style={styles.editTargetButton}
-                >
-                  <Text style={styles.editTargetText}>แก้ไขเป้าหมาย</Text>
-                </Pressable>
-              </View>
+              <Text style={styles.summaryLabel}>
+                ยอดคงเหลือกองทุนฉุกเฉินรวม ({funds.length} หัวข้อ)
+              </Text>
 
               <Text style={styles.summaryMain}>
-                ฿{formatMoney(currentBalance)}
+                ฿{formatMoney(combinedSummary.currentBalance)}
               </Text>
 
               <View style={styles.progressTrack}>
                 <View
-                  style={[
-                    styles.progressFill,
-                    { width: `${barWidthPct}%` },
-                  ]}
+                  style={[styles.progressFill, { width: `${barWidthPct}%` }]}
                 />
               </View>
 
               <View style={styles.progressMetaRow}>
                 <Text style={styles.progressMetaText}>
-                  ความคืบหน้า {progressPercentage.toFixed(1)}%
+                  ความคืบหน้ารวม {combinedSummary.progressPercentage.toFixed(1)}%
                 </Text>
                 <Text
                   style={[
@@ -550,8 +671,8 @@ export default function EmergencyFundScreen() {
                   ]}
                 >
                   {isGoalReached
-                    ? 'ครบตามเป้าหมายแล้ว'
-                    : `ยังต้องเติมอีก ฿${formatMoney(fund.summary.remainingAmount)}`}
+                    ? 'ครบตามเป้าหมายรวมแล้ว'
+                    : `ยังต้องเติมอีก ฿${formatMoney(combinedSummary.remainingAmount)}`}
                 </Text>
               </View>
 
@@ -559,59 +680,174 @@ export default function EmergencyFundScreen() {
 
               <View style={styles.summaryRow}>
                 <View style={styles.summaryItem}>
-                  <Text style={styles.summarySmallLabel}>เป้าหมายเงินสำรอง</Text>
+                  <Text style={styles.summarySmallLabel}>เป้าหมายรวม</Text>
                   <Text style={styles.summaryValue}>
-                    ฿{formatMoney(fund.summary.targetAmount)}
+                    ฿{formatMoney(combinedSummary.targetAmount)}
                   </Text>
                 </View>
 
                 <View style={styles.summaryItem}>
                   <Text style={styles.summarySmallLabel}>ยอดฝากรวม</Text>
                   <Text style={[styles.summaryValue, { color: COLORS.green }]}>
-                    +฿{formatMoney(fund.summary.totalDeposits)}
+                    +฿{formatMoney(combinedSummary.totalDeposits)}
                   </Text>
                 </View>
 
                 <View style={styles.summaryItem}>
                   <Text style={styles.summarySmallLabel}>ยอดถอนรวม</Text>
                   <Text style={[styles.summaryValue, { color: COLORS.red }]}>
-                    −฿{formatMoney(fund.summary.totalWithdrawals)}
+                    −฿{formatMoney(combinedSummary.totalWithdrawals)}
                   </Text>
                 </View>
               </View>
             </View>
 
-            <View style={styles.quickActionRow}>
+            {/* Topics Section */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>
+                หัวข้อการสำรอง ({funds.length})
+              </Text>
               <Pressable
-                onPress={() => openAddTransactionModal('deposit')}
-                style={[styles.quickButton, styles.depositButton]}
+                onPress={openAddTopicModal}
+                style={styles.addTopicButton}
               >
-                <Text style={styles.depositButtonText}>+ ฝากเงินสำรอง</Text>
-              </Pressable>
-
-              <Pressable
-                onPress={() => openAddTransactionModal('withdrawal')}
-                disabled={currentBalance <= 0}
-                style={[
-                  styles.quickButton,
-                  styles.withdrawButton,
-                  currentBalance <= 0 && styles.disabledButton,
-                ]}
-              >
-                <Text style={styles.withdrawButtonText}>− ถอนเงินสำรอง</Text>
+                <Text style={styles.addTopicButtonText}>+ เพิ่มหัวข้อสำรอง</Text>
               </Pressable>
             </View>
 
-            <View style={styles.sectionHeader}>
+            {funds.map((fund) => {
+              const isSelected = selectedFundFilter === fund.id;
+              const topicName = getEmergencyFundDisplayName(fund);
+              const topicBalance = fund.summary.currentBalance;
+              const topicPct = fund.summary.progressPercentage;
+              const topicBar = Math.min(Math.max(topicPct, 0), 100);
+              const reached = topicBalance >= fund.targetAmount;
+
+              return (
+                <Pressable
+                  key={fund.id}
+                  onPress={() =>
+                    setSelectedFundFilter((prev) =>
+                      prev === fund.id ? 'all' : fund.id ?? 'all',
+                    )
+                  }
+                  style={[
+                    styles.topicCard,
+                    isSelected && styles.topicCardSelected,
+                  ]}
+                >
+                  <View style={styles.topicHeader}>
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.topicTitleRow}>
+                        <Text style={styles.topicName}>{topicName}</Text>
+                        <View
+                          style={[
+                            styles.topicStatusBadge,
+                            reached
+                              ? styles.topicStatusReached
+                              : styles.topicStatusSaving,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.topicStatusText,
+                              { color: reached ? COLORS.green : COLORS.gold },
+                            ]}
+                          >
+                            {reached
+                              ? 'ครบเป้าแล้ว'
+                              : `${topicPct.toFixed(0)}%`}
+                          </Text>
+                        </View>
+                      </View>
+                      <Text style={styles.topicMeta}>
+                        เป้าหมาย ฿{formatMoney(fund.targetAmount)} · คงเหลือ ฿
+                        {formatMoney(topicBalance)}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={styles.topicProgressTrack}>
+                    <View
+                      style={[
+                        styles.topicProgressFill,
+                        { width: `${topicBar}%` },
+                      ]}
+                    />
+                  </View>
+
+                  <View style={styles.topicActionRow}>
+                    <View style={styles.topicPrimaryActions}>
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          openAddTransactionModal('deposit', fund.id);
+                        }}
+                        style={styles.topicDepositBtn}
+                      >
+                        <Text style={styles.topicDepositText}>+ ฝาก</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          openAddTransactionModal('withdrawal', fund.id);
+                        }}
+                        disabled={topicBalance <= 0}
+                        style={[
+                          styles.topicWithdrawBtn,
+                          topicBalance <= 0 && styles.disabledButton,
+                        ]}
+                      >
+                        <Text style={styles.topicWithdrawText}>− ถอน</Text>
+                      </Pressable>
+                    </View>
+
+                    <View style={styles.actionRow}>
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          openEditTopicModal(fund);
+                        }}
+                        style={styles.smallButton}
+                      >
+                        <Text style={styles.editText}>แก้ไข</Text>
+                      </Pressable>
+
+                      <Pressable
+                        onPress={(e) => {
+                          e.stopPropagation();
+                          setDeleteFundTarget(fund);
+                        }}
+                        style={styles.smallButton}
+                      >
+                        <Text style={styles.deleteText}>ลบ</Text>
+                      </Pressable>
+                    </View>
+                  </View>
+                </Pressable>
+              );
+            })}
+
+            {/* History Section */}
+            <View style={[styles.sectionHeader, { marginTop: 14 }]}>
               <Text style={styles.sectionTitle}>
                 ประวัติการฝาก - ถอน ({filteredTransactions.length})
               </Text>
+              {selectedFundFilter !== 'all' && (
+                <Pressable onPress={() => setSelectedFundFilter('all')}>
+                  <Text style={styles.clearFilterText}>แสดงทุกหัวข้อ</Text>
+                </Pressable>
+              )}
             </View>
 
             <View style={styles.filterRow}>
               {(
                 [
-                  { value: 'all', label: `ทั้งหมด (${transactions.length})` },
+                  {
+                    value: 'all',
+                    label: `ทั้งหมด (${topicScopedTransactions.length})`,
+                  },
                   { value: 'deposit', label: `ฝาก (${depositCount})` },
                   { value: 'withdrawal', label: `ถอน (${withdrawalCount})` },
                 ] as const
@@ -643,12 +879,14 @@ export default function EmergencyFundScreen() {
               <View style={styles.emptyCard}>
                 <Text style={styles.emptyTitle}>ยังไม่มีรายการฝาก-ถอน</Text>
                 <Text style={styles.emptyText}>
-                  กดปุ่ม "+ ฝากเงินสำรอง" เพื่อเริ่มสะสมเงินในกองทุนฉุกเฉิน
+                  กดปุ่ม "+ ฝาก" บนหัวข้อที่ต้องการเพื่อเริ่มสะสมเงินสำรอง
                 </Text>
               </View>
             ) : (
               filteredTransactions.map((item) => {
                 const isDeposit = item.type === 'deposit';
+                const parentFund = fundById.get(item.emergencyFundId);
+                const topicLabel = getEmergencyFundDisplayName(parentFund);
 
                 return (
                   <View key={item.id} style={styles.txCard}>
@@ -677,6 +915,9 @@ export default function EmergencyFundScreen() {
                       <Text style={styles.txTitle}>
                         {isDeposit ? 'ฝากเงินสำรอง' : 'ถอนเงินสำรอง'}
                       </Text>
+                      <View style={styles.txTopicPill}>
+                        <Text style={styles.txTopicPillText}>{topicLabel}</Text>
+                      </View>
                       <Text style={styles.txDate}>
                         {formatDate(item.occurredAt)}
                       </Text>
@@ -704,7 +945,7 @@ export default function EmergencyFundScreen() {
                         </Pressable>
 
                         <Pressable
-                          onPress={() => setDeleteTarget(item)}
+                          onPress={() => setDeleteTxTarget(item)}
                           style={styles.smallButton}
                         >
                           <Text style={styles.deleteText}>ลบ</Text>
@@ -719,12 +960,12 @@ export default function EmergencyFundScreen() {
         )}
       </ScrollView>
 
-      {/* Set / Edit Target Modal */}
+      {/* Add / Edit Emergency Fund Topic Modal */}
       <Modal
-        visible={targetModalVisible}
+        visible={topicModalVisible}
         transparent
         animationType="fade"
-        onRequestClose={closeTargetModal}
+        onRequestClose={closeTopicModal}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
@@ -734,12 +975,23 @@ export default function EmergencyFundScreen() {
             >
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>
-                  {fund ? 'แก้ไขเป้าหมายกองทุนฉุกเฉิน' : 'ตั้งเป้าหมายกองทุนฉุกเฉิน'}
+                  {editingFund
+                    ? 'แก้ไขหัวข้อกองทุนฉุกเฉิน'
+                    : 'เพิ่มหัวข้อการสำรองฉุกเฉิน'}
                 </Text>
-                <Pressable onPress={closeTargetModal} disabled={saving}>
+                <Pressable onPress={closeTopicModal} disabled={saving}>
                   <Text style={styles.closeButton}>✕</Text>
                 </Pressable>
               </View>
+
+              <Text style={styles.fieldLabel}>หัวข้อการสำรองฉุกเฉิน *</Text>
+              <TextInput
+                value={topicNameInput}
+                onChangeText={setTopicNameInput}
+                placeholder="เช่น สำรองฉุกเฉินค่ารักษาพยาบาล, ฉุกเฉินตกงาน, ฉุกเฉินรถเสีย"
+                placeholderTextColor={COLORS.muted}
+                style={styles.input}
+              />
 
               <Text style={styles.fieldLabel}>ยอดเป้าหมายเงินสำรอง (บาท) *</Text>
               <TextInput
@@ -751,7 +1003,7 @@ export default function EmergencyFundScreen() {
                 style={styles.input}
               />
 
-              {!fund && (
+              {!editingFund && (
                 <>
                   <Text style={styles.fieldLabel}>
                     ยอดเงินสำรองตั้งต้น (บาท) (ไม่บังคับ)
@@ -812,6 +1064,13 @@ export default function EmergencyFundScreen() {
                           style={styles.input}
                         />
                       )}
+
+                      <SyncTransactionToggle
+                        value={initialSyncTx}
+                        onChange={setInitialSyncTx}
+                        disabled={saving}
+                        hint="บันทึกยอดตั้งต้นนี้เป็นรายจ่ายในหน้ารายรับ-รายจ่าย (ปิดได้หากเป็นยอดเงินเก่า)"
+                      />
                     </>
                   )}
                 </>
@@ -823,7 +1082,7 @@ export default function EmergencyFundScreen() {
 
               <View style={styles.modalActions}>
                 <Pressable
-                  onPress={closeTargetModal}
+                  onPress={closeTopicModal}
                   disabled={saving}
                   style={styles.cancelButton}
                 >
@@ -831,12 +1090,12 @@ export default function EmergencyFundScreen() {
                 </Pressable>
 
                 <Pressable
-                  onPress={() => void handleSaveTarget()}
+                  onPress={() => void handleSaveTopic()}
                   disabled={saving}
                   style={styles.primaryButton}
                 >
                   {saving ? (
-                    <ActivityIndicator color="#052E24" />
+                    <ActivityIndicator color="#000000" />
                   ) : (
                     <Text style={styles.primaryButtonText}>บันทึก</Text>
                   )}
@@ -862,15 +1121,51 @@ export default function EmergencyFundScreen() {
             >
               <View style={styles.modalHeader}>
                 <Text style={styles.modalTitle}>
-                  {editingTx ? 'แก้ไขรายการฝาก-ถอน' : 'บันทึกรายการกองทุนฉุกเฉิน'}
+                  {editingTx
+                    ? 'แก้ไขรายการฝาก-ถอน'
+                    : 'บันทึกรายการกองทุนฉุกเฉิน'}
                 </Text>
                 <Pressable onPress={closeTxModal} disabled={saving}>
                   <Text style={styles.closeButton}>✕</Text>
                 </Pressable>
               </View>
 
+              {!editingTx && funds.length > 1 && (
+                <>
+                  <Text style={styles.fieldLabel}>เลือกหัวข้อการสำรอง *</Text>
+                  <View style={styles.topicChipWrap}>
+                    {funds.map((f) => {
+                      const active = txFundId === f.id;
+                      return (
+                        <Pressable
+                          key={f.id}
+                          onPress={() => {
+                            setTxFundId(f.id ?? null);
+                            setModalError(null);
+                          }}
+                          style={[
+                            styles.topicSelectChip,
+                            active && styles.topicSelectChipActive,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.topicSelectChipText,
+                              active && styles.topicSelectChipTextActive,
+                            ]}
+                          >
+                            {getEmergencyFundDisplayName(f)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </>
+              )}
+
               <Text style={styles.balanceHint}>
-                ยอดคงเหลือปัจจุบัน: ฿{formatMoney(currentBalance)}
+                หัวข้อ: {getEmergencyFundDisplayName(activeTxFund)} · คงเหลือ ฿
+                {formatMoney(activeTxFund?.summary.currentBalance ?? 0)}
                 {editingTx
                   ? ` (หลังไม่นับรายการเดิม: ฿${formatMoney(Math.max(balanceExcludingEditing, 0))})`
                   : ''}
@@ -1010,6 +1305,17 @@ export default function EmergencyFundScreen() {
                 style={[styles.input, styles.noteInput]}
               />
 
+              <SyncTransactionToggle
+                value={txSyncToTransactions}
+                onChange={setTxSyncToTransactions}
+                disabled={saving}
+                hint={
+                  txType === 'deposit'
+                    ? 'บันทึกการฝากกองทุนฉุกเฉินเป็นรายจ่ายในหน้ารายรับ-รายจ่าย'
+                    : 'บันทึกการถอนกองทุนฉุกเฉินเป็นรายรับกลับเข้ากระเป๋าหลัก'
+                }
+              />
+
               {!!modalError && (
                 <Text style={styles.modalErrorText}>{modalError}</Text>
               )}
@@ -1029,7 +1335,7 @@ export default function EmergencyFundScreen() {
                   style={styles.primaryButton}
                 >
                   {saving ? (
-                    <ActivityIndicator color="#052E24" />
+                    <ActivityIndicator color="#000000" />
                   ) : (
                     <Text style={styles.primaryButtonText}>บันทึก</Text>
                   )}
@@ -1040,13 +1346,13 @@ export default function EmergencyFundScreen() {
         </View>
       </Modal>
 
-      {/* Delete Confirmation Modal */}
+      {/* Delete Transaction Confirmation Modal */}
       <Modal
-        visible={deleteTarget !== null}
+        visible={deleteTxTarget !== null}
         transparent
         animationType="fade"
         onRequestClose={() => {
-          if (!deleting) setDeleteTarget(null);
+          if (!deleting) setDeleteTxTarget(null);
         }}
       >
         <View style={styles.modalOverlay}>
@@ -1054,21 +1360,20 @@ export default function EmergencyFundScreen() {
             <Text style={styles.modalTitle}>ยืนยันการลบรายการ</Text>
             <Text style={styles.confirmText}>
               ต้องการลบรายการ
-              {deleteTarget?.type === 'deposit' ? 'ฝากเงิน' : 'ถอนเงิน'}{' '}
-              {deleteTarget ? `฿${formatMoney(deleteTarget.amount)}` : ''}{' '}
+              {deleteTxTarget?.type === 'deposit' ? 'ฝากเงิน' : 'ถอนเงิน'}{' '}
+              {deleteTxTarget ? `฿${formatMoney(deleteTxTarget.amount)}` : ''}{' '}
               หรือไม่?
             </Text>
 
             {deleteWouldCauseNegativeBalance && (
               <Text style={styles.confirmWarning}>
-                ไม่สามารถลบรายการฝากนี้ได้ เพราะจะทำให้ยอดคงเหลือกองทุนฉุกเฉินติดลบ
-                กรุณาลบหรือแก้ไขรายการถอนก่อน
+                ไม่สามารถลบรายการฝากนี้ได้ เพราะจะทำให้ยอดคงเหลือของหัวข้อนี้ติดลบ
               </Text>
             )}
 
             <View style={styles.modalActions}>
               <Pressable
-                onPress={() => setDeleteTarget(null)}
+                onPress={() => setDeleteTxTarget(null)}
                 disabled={deleting}
                 style={styles.cancelButton}
               >
@@ -1076,12 +1381,57 @@ export default function EmergencyFundScreen() {
               </Pressable>
 
               <Pressable
-                onPress={() => void handleConfirmDelete()}
+                onPress={() => void handleConfirmDeleteTx()}
                 disabled={deleting || deleteWouldCauseNegativeBalance}
                 style={[
                   styles.deleteConfirmButton,
                   deleteWouldCauseNegativeBalance && styles.disabledButton,
                 ]}
+              >
+                {deleting ? (
+                  <ActivityIndicator color="#FFFFFF" />
+                ) : (
+                  <Text style={styles.deleteConfirmText}>ยืนยันลบ</Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Delete Topic Confirmation Modal */}
+      <Modal
+        visible={deleteFundTarget !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!deleting) setDeleteFundTarget(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.modalTitle}>ยืนยันการลบหัวข้อสำรอง</Text>
+            <Text style={styles.confirmText}>
+              ต้องการลบหัวข้อ "{getEmergencyFundDisplayName(deleteFundTarget)}"
+              หรือไม่?
+            </Text>
+            <Text style={styles.confirmWarning}>
+              ประวัติการฝาก-ถอนทั้งหมดในหัวข้อนี้และรายการที่เชื่อมไว้ในหน้ารายรับ-รายจ่ายจะถูกลบไปด้วย
+            </Text>
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => setDeleteFundTarget(null)}
+                disabled={deleting}
+                style={styles.cancelButton}
+              >
+                <Text style={styles.cancelButtonText}>ยกเลิก</Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void handleConfirmDeleteFund()}
+                disabled={deleting}
+                style={styles.deleteConfirmButton}
               >
                 {deleting ? (
                   <ActivityIndicator color="#FFFFFF" />
@@ -1107,18 +1457,8 @@ const styles = StyleSheet.create({
     maxWidth: 780,
     alignSelf: 'center',
     paddingHorizontal: 20,
-    paddingTop: 26,
+    paddingTop: '10%',
     paddingBottom: 60,
-  },
-  backButton: {
-    alignSelf: 'flex-start',
-    paddingVertical: 4,
-    marginBottom: 14,
-  },
-  backText: {
-    color: COLORS.gold,
-    fontSize: 13,
-    fontWeight: '600',
   },
   eyebrow: {
     color: COLORS.gold,
@@ -1138,18 +1478,19 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 5,
     marginBottom: 22,
+    lineHeight: 19,
   },
   errorBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 12,
-    backgroundColor: '#3B1520',
+    backgroundColor: '#160A0D',
     borderWidth: 1,
-    borderColor: '#7F1D1D',
-    borderRadius: 12,
+    borderColor: 'rgba(244, 63, 94, 0.35)',
+    borderRadius: 16,
     paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingVertical: 11,
     marginBottom: 16,
   },
   errorBannerText: {
@@ -1163,34 +1504,34 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   loader: {
-    marginTop: 48,
+    marginTop: 40,
   },
   setupCard: {
     backgroundColor: COLORS.card,
-    borderColor: COLORS.border,
     borderWidth: 1,
-    borderRadius: 18,
+    borderColor: COLORS.border,
+    borderRadius: 24,
     padding: 28,
     alignItems: 'center',
-    gap: 12,
   },
   setupIcon: {
-    color: COLORS.green,
+    color: COLORS.gold,
     fontSize: 40,
+    marginBottom: 12,
   },
   setupTitle: {
     color: COLORS.text,
     fontSize: 18,
-    fontWeight: '800',
+    fontWeight: '700',
     textAlign: 'center',
   },
   setupDescription: {
     color: COLORS.muted,
     fontSize: 13,
-    lineHeight: 21,
     textAlign: 'center',
-    maxWidth: 460,
-    marginBottom: 6,
+    lineHeight: 20,
+    marginTop: 8,
+    marginBottom: 22,
   },
   summaryCard: {
     backgroundColor: COLORS.card,
@@ -1198,30 +1539,11 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderRadius: 24,
     padding: 22,
-    marginBottom: 16,
-  },
-  summaryHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: 10,
+    marginBottom: 22,
   },
   summaryLabel: {
     color: COLORS.muted,
     fontSize: 12,
-  },
-  editTargetButton: {
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    backgroundColor: COLORS.input,
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-  },
-  editTargetText: {
-    color: COLORS.gold,
-    fontSize: 12,
-    fontWeight: '600',
   },
   summaryMain: {
     color: COLORS.text,
@@ -1254,6 +1576,7 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     fontSize: 12,
     fontWeight: '600',
+    fontVariant: ['tabular-nums'],
   },
   summaryDivider: {
     height: 1,
@@ -1263,68 +1586,160 @@ const styles = StyleSheet.create({
   summaryRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: 16,
+    gap: 14,
   },
   summaryItem: {
     flex: 1,
-    minWidth: 110,
+    minWidth: 100,
   },
   summarySmallLabel: {
     color: COLORS.muted,
-    fontSize: 12,
+    fontSize: 11,
   },
   summaryValue: {
     color: COLORS.text,
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '700',
-    marginTop: 5,
-  },
-  quickActionRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 24,
-  },
-  quickButton: {
-    flex: 1,
-    borderRadius: 999,
-    paddingVertical: 12,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  depositButton: {
-    backgroundColor: COLORS.gold,
-  },
-  depositButtonText: {
-    color: '#000000',
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  withdrawButton: {
-    backgroundColor: COLORS.card,
-    borderWidth: 1,
-    borderColor: 'rgba(244, 63, 94, 0.35)',
-  },
-  withdrawButtonText: {
-    color: COLORS.red,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  disabledButton: {
-    opacity: 0.45,
+    marginTop: 4,
+    fontVariant: ['tabular-nums'],
   },
   sectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
     marginBottom: 12,
+    gap: 10,
   },
   sectionTitle: {
     color: COLORS.text,
     fontSize: 16,
     fontWeight: '600',
   },
+  addTopicButton: {
+    backgroundColor: COLORS.gold,
+    borderRadius: 999,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+  },
+  addTopicButtonText: {
+    color: '#000000',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  clearFilterText: {
+    color: COLORS.gold,
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  topicCard: {
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 20,
+    padding: 18,
+    marginBottom: 12,
+  },
+  topicCardSelected: {
+    borderColor: 'rgba(232, 204, 111, 0.5)',
+  },
+  topicHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+  },
+  topicTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  topicName: {
+    color: COLORS.text,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  topicStatusBadge: {
+    borderWidth: 1,
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+  },
+  topicStatusReached: {
+    borderColor: 'rgba(52, 211, 153, 0.4)',
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
+  },
+  topicStatusSaving: {
+    borderColor: 'rgba(232, 204, 111, 0.35)',
+    backgroundColor: 'rgba(232, 204, 111, 0.1)',
+  },
+  topicStatusText: {
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  topicMeta: {
+    color: COLORS.muted,
+    fontSize: 12,
+    marginTop: 6,
+    fontVariant: ['tabular-nums'],
+  },
+  topicProgressTrack: {
+    height: 5,
+    backgroundColor: COLORS.input,
+    borderRadius: 999,
+    overflow: 'hidden',
+    marginTop: 12,
+  },
+  topicProgressFill: {
+    height: '100%',
+    backgroundColor: COLORS.green,
+    borderRadius: 999,
+  },
+  topicActionRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 10,
+    marginTop: 14,
+  },
+  topicPrimaryActions: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  topicDepositBtn: {
+    backgroundColor: 'rgba(52, 211, 153, 0.14)',
+    borderWidth: 1,
+    borderColor: 'rgba(52, 211, 153, 0.4)',
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 13,
+  },
+  topicDepositText: {
+    color: COLORS.green,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  topicWithdrawBtn: {
+    backgroundColor: 'rgba(244, 63, 94, 0.12)',
+    borderWidth: 1,
+    borderColor: 'rgba(244, 63, 94, 0.35)',
+    borderRadius: 999,
+    paddingVertical: 6,
+    paddingHorizontal: 13,
+  },
+  topicWithdrawText: {
+    color: COLORS.red,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  disabledButton: {
+    opacity: 0.4,
+  },
   filterRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   filterButton: {
     paddingHorizontal: 14,
@@ -1374,7 +1789,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     borderRadius: 18,
-    padding: 16,
+    padding: 15,
     marginBottom: 10,
   },
   typeBadgeIcon: {
@@ -1391,51 +1806,66 @@ const styles = StyleSheet.create({
   },
   txTitle: {
     color: COLORS.text,
-    fontSize: 15,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  txTopicPill: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: 'rgba(232, 204, 111, 0.3)',
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    marginTop: 1,
+  },
+  txTopicPillText: {
+    color: COLORS.gold,
+    fontSize: 10,
     fontWeight: '700',
   },
   txDate: {
     color: COLORS.muted,
-    fontSize: 12,
+    fontSize: 11,
   },
   txNote: {
     color: COLORS.muted,
     fontSize: 12,
-    marginTop: 2,
   },
   txRight: {
     alignItems: 'flex-end',
     gap: 8,
   },
   txAmount: {
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '800',
+    fontVariant: ['tabular-nums'],
   },
   actionRow: {
     flexDirection: 'row',
     gap: 8,
   },
   smallButton: {
-    paddingHorizontal: 9,
+    paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 7,
+    borderRadius: 8,
     backgroundColor: COLORS.input,
   },
   editText: {
-    color: COLORS.blue,
+    color: COLORS.gold,
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   deleteText: {
     color: COLORS.red,
     fontSize: 11,
-    fontWeight: '700',
+    fontWeight: '600',
   },
   primaryButton: {
     backgroundColor: COLORS.gold,
     paddingHorizontal: 18,
     paddingVertical: 11,
-    borderRadius: 12,
+    borderRadius: 999,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1453,7 +1883,7 @@ const styles = StyleSheet.create({
   },
   modalCard: {
     width: '100%',
-    maxWidth: 490,
+    maxWidth: 480,
     maxHeight: '90%',
     backgroundColor: '#0D0D11',
     borderRadius: 22,
@@ -1478,8 +1908,8 @@ const styles = StyleSheet.create({
   },
   modalTitle: {
     color: COLORS.text,
-    fontSize: 19,
-    fontWeight: '800',
+    fontSize: 18,
+    fontWeight: '700',
   },
   closeButton: {
     color: COLORS.muted,
@@ -1488,10 +1918,36 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
   },
   balanceHint: {
-    color: COLORS.blue,
+    color: COLORS.gold,
+    fontSize: 12,
+    marginTop: 6,
+    fontVariant: ['tabular-nums'],
+  },
+  topicChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  topicSelectChip: {
+    backgroundColor: COLORS.input,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  topicSelectChipActive: {
+    backgroundColor: 'rgba(232, 204, 111, 0.14)',
+    borderColor: 'rgba(232, 204, 111, 0.45)',
+  },
+  topicSelectChipText: {
+    color: COLORS.muted,
     fontSize: 12,
     fontWeight: '600',
-    marginTop: 4,
+  },
+  topicSelectChipTextActive: {
+    color: COLORS.gold,
+    fontWeight: '700',
   },
   fieldLabel: {
     color: COLORS.muted,
@@ -1505,45 +1961,45 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '700',
   },
-  input: {
-    backgroundColor: COLORS.input,
-    color: COLORS.text,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 10,
-    paddingHorizontal: 13,
-    paddingVertical: 11,
-    fontSize: 14,
-  },
-  noteInput: {
-    minHeight: 76,
-    textAlignVertical: 'top',
-  },
   typeRow: {
     flexDirection: 'row',
     gap: 10,
   },
   typeButton: {
     flex: 1,
-    alignItems: 'center',
     paddingVertical: 11,
+    borderRadius: 12,
     backgroundColor: COLORS.input,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 10,
+    alignItems: 'center',
   },
   depositTypeActive: {
-    borderColor: COLORS.green,
-    backgroundColor: '#34D39918',
+    borderColor: 'rgba(52, 211, 153, 0.5)',
+    backgroundColor: 'rgba(52, 211, 153, 0.12)',
   },
   withdrawTypeActive: {
-    borderColor: COLORS.red,
-    backgroundColor: '#FB718518',
+    borderColor: 'rgba(244, 63, 94, 0.5)',
+    backgroundColor: 'rgba(244, 63, 94, 0.12)',
   },
   typeButtonText: {
     color: COLORS.muted,
+    fontSize: 13,
     fontWeight: '700',
+  },
+  input: {
+    backgroundColor: COLORS.input,
+    color: COLORS.text,
+    borderColor: COLORS.border,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     fontSize: 14,
+  },
+  noteInput: {
+    minHeight: 72,
+    textAlignVertical: 'top',
   },
   dateLabelRow: {
     flexDirection: 'row',
@@ -1645,12 +2101,12 @@ const styles = StyleSheet.create({
     color: COLORS.text,
     fontSize: 14,
     lineHeight: 22,
-    marginTop: 14,
+    marginTop: 12,
   },
   confirmWarning: {
     color: COLORS.red,
     fontSize: 12,
     lineHeight: 19,
-    marginTop: 10,
+    marginTop: 8,
   },
 });

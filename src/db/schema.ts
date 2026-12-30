@@ -281,6 +281,21 @@ export interface TransactionDescriptionRecord extends BaseRecord {
 /**
  * Transactions
  */
+export type TransactionSourceType =
+  | 'liability_payment'
+  | 'lending_principal'
+  | 'investment_contribution'
+  | 'investment_business_round'
+  | 'savings_contribution'
+  | 'emergency_fund';
+
+export type TransactionSourceSubKey =
+  | 'invest'
+  | 'return'
+  | 'expense'
+  | 'cost'
+  | 'revenue';
+
 export interface TransactionRecord extends BaseRecord {
   type: 'income' | 'expense';
   categoryId: number | null;
@@ -295,15 +310,26 @@ export interface TransactionRecord extends BaseRecord {
   // New browser attachment reference.
   imageAttachmentId?: number | null;
 
+  // Optional 1-to-1 link to originating financial module record.
+  sourceType?: TransactionSourceType | null;
+  sourceId?: number | null;
+  sourceSubKey?: TransactionSourceSubKey | null;
+  sourceRoute?: string | null;
+
   occurredAt: string;
 }
 
 /**
  * Liabilities
  */
+export type LiabilityDirection = 'owed_by_me' | 'owed_to_me';
+
 export interface LiabilityRecord extends BaseRecord {
   creditor: string;
   initialAmount: number;
+  direction?: LiabilityDirection;
+  principalAmount?: number | null;
+  interestRate?: number | null;
   note: string | null;
 }
 
@@ -350,8 +376,15 @@ export interface InvestmentRecord extends BaseRecord {
   note: string | null;
 }
 
+export type InvestmentContributionEntryType =
+  | 'principal'
+  | 'repayment'
+  | 'income'
+  | 'expense';
+
 export interface InvestmentContributionRecord extends BaseRecord {
   investmentId: number;
+  entryType?: InvestmentContributionEntryType;
   amount: number;
   saleAmount: number | null;
   otherExpenses: number;
@@ -389,6 +422,7 @@ export interface SavingsContributionRecord extends BaseRecord {
  * Emergency Fund
  */
 export interface EmergencyFundRecord extends BaseRecord {
+  name?: string;
   targetAmount: number;
 }
 
@@ -439,6 +473,7 @@ export interface DiaryEntryRecord extends BaseRecord {
 export type AgileSprintStatus = 'todo' | 'doing' | 'done';
 
 export interface AgileWorkRecord extends BaseRecord {
+  groupTitle?: string | null;
   title: string;
   description: string | null;
 }
@@ -494,7 +529,8 @@ export type AttachmentOwnerType =
   | 'transaction'
   | 'note'
   | 'diary'
-  | 'liabilityPayment';
+  | 'liabilityPayment'
+  | 'investment';
 
 export interface AttachmentRecord {
   id?: number;

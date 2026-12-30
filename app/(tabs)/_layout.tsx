@@ -21,14 +21,25 @@ export default function TabLayout() {
           backgroundColor: COLORS.card,
           borderTopColor: COLORS.border,
           borderTopWidth: 1,
-          height: 66,
+          height: 78,
           paddingTop: 8,
-          paddingBottom: 9,
+          paddingBottom: 12,
+        },
+        tabBarItemStyle: {
+          justifyContent: 'center',
+          alignItems: 'center',
+          paddingVertical: 2,
+        },
+        tabBarIconStyle: {
+          height: 26,
+          marginBottom: 2,
         },
         tabBarLabelStyle: {
-          fontSize: 11,
+          fontSize: 12,
+          lineHeight: 18,
           fontWeight: '600',
-          letterSpacing: 0.2,
+          letterSpacing: 0.1,
+          paddingBottom: 2,
         },
       }}
     >

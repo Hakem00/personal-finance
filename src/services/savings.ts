@@ -1,4 +1,3 @@
-
 import {
   getAllSavingsGoals,
   getSavingsGoalById,
@@ -9,10 +8,18 @@ import {
 
 import {
   getSavingsContributions,
+  getSavingsContributionById,
   createSavingsContribution,
   updateSavingsContribution,
   deleteSavingsContribution,
 } from '../db/repositories/savings-contributions';
+
+import {
+  hasLinkedTransaction,
+  removeLinkedTransactions,
+  removeLinkedTransactionsByIds,
+  upsertLinkedTransaction,
+} from './transaction-links';
 
 import type {
   SavingsGoalRecord,
@@ -21,6 +28,10 @@ import type {
 
 export type SavingsGoal = SavingsGoalRecord;
 export type SavingsContribution = SavingsContributionRecord;
+
+export interface SavingsSyncOptions {
+  syncToTransactions?: boolean;
+}
 
 export interface SavingsSummary {
   savingsGoalId: number;
@@ -35,6 +46,26 @@ export interface SavingsGoalWithSummary extends SavingsGoal {
   summary: SavingsSummary;
 }
 
+async function syncSavingsContributionTx(
+  contribution: SavingsContribution,
+): Promise<void> {
+  if (contribution.id == null) return;
+  const goal = await getSavingsGoalById(contribution.savingsGoalId);
+  if (!goal) return;
+
+  await upsertLinkedTransaction({
+    sourceType: 'savings_contribution',
+    sourceId: contribution.id,
+    sourceRoute: `/saving/${contribution.savingsGoalId}`,
+    type: 'expense',
+    categoryName: 'เงินออม',
+    amount: contribution.amount,
+    description: `ฝากเงินออม: ${goal.name}`,
+    note: contribution.note,
+    occurredAt: contribution.contributedAt,
+  });
+}
+
 /**
  * Savings goal CRUD
  */
@@ -43,51 +74,107 @@ export async function getSavingsGoals(): Promise<SavingsGoal[]> {
 }
 
 export async function getSavingsGoal(
-  id: number
+  id: number,
 ): Promise<SavingsGoal | null> {
   return (await getSavingsGoalById(id)) ?? null;
 }
+
 export async function addSavingsGoal(
-  input: Parameters<typeof createSavingsGoal>[0]
+  input: Parameters<typeof createSavingsGoal>[0],
 ) {
   return createSavingsGoal(input);
 }
 
 export async function editSavingsGoal(
   id: number,
-  input: Parameters<typeof updateSavingsGoal>[1]
+  input: Parameters<typeof updateSavingsGoal>[1],
 ) {
-  return updateSavingsGoal(id, input);
+  const existing = await getSavingsGoalById(id);
+  const ok = await updateSavingsGoal(id, input);
+
+  if (ok && existing && input.name && input.name.trim() !== existing.name) {
+    const contributions = await getSavingsContributions(id);
+    for (const c of contributions) {
+      if (
+        c.id != null &&
+        (await hasLinkedTransaction('savings_contribution', c.id))
+      ) {
+        await syncSavingsContributionTx(c);
+      }
+    }
+  }
+
+  return ok;
 }
 
 export async function removeSavingsGoal(id: number) {
-  return deleteSavingsGoal(id);
+  const contributions = await getSavingsContributions(id);
+  const contribIds = contributions
+    .map((c) => c.id)
+    .filter((cid): cid is number => cid != null);
+
+  const ok = await deleteSavingsGoal(id);
+  if (ok) {
+    await removeLinkedTransactionsByIds('savings_contribution', contribIds);
+  }
+  return ok;
 }
 
 /**
  * Savings contribution CRUD
  */
 export async function getSavingsContributionHistory(
-  savingsGoalId: number
+  savingsGoalId: number,
 ): Promise<SavingsContribution[]> {
   return getSavingsContributions(savingsGoalId);
 }
 
 export async function addSavingsContribution(
-  input: Parameters<typeof createSavingsContribution>[0]
+  input: Parameters<typeof createSavingsContribution>[0],
+  options?: SavingsSyncOptions,
 ) {
-  return createSavingsContribution(input);
+  const createdId = await createSavingsContribution(input);
+
+  if (options?.syncToTransactions !== false) {
+    const created = await getSavingsContributionById(createdId);
+    if (created) {
+      await syncSavingsContributionTx(created);
+    }
+  }
+
+  return createdId;
 }
 
 export async function editSavingsContribution(
   id: number,
-  input: Parameters<typeof updateSavingsContribution>[1]
+  input: Parameters<typeof updateSavingsContribution>[1],
+  options?: SavingsSyncOptions,
 ) {
-  return updateSavingsContribution(id, input);
+  const ok = await updateSavingsContribution(id, input);
+
+  if (ok) {
+    if (options?.syncToTransactions === false) {
+      await removeLinkedTransactions('savings_contribution', id);
+    } else if (
+      options?.syncToTransactions === true ||
+      (await hasLinkedTransaction('savings_contribution', id))
+    ) {
+      const updated = await getSavingsContributionById(id);
+      if (updated) {
+        await syncSavingsContributionTx(updated);
+      }
+    }
+  }
+
+  return ok;
 }
 
 export async function removeSavingsContribution(id: number) {
-  return deleteSavingsContribution(id);
+  const ok = await deleteSavingsContribution(id);
+  if (ok) {
+    await removeLinkedTransactions('savings_contribution', id);
+  }
+  return ok;
 }
 
 /**
@@ -100,7 +187,7 @@ export async function removeSavingsContribution(id: number) {
  * All monetary values are in satang.
  */
 export async function getSavingsSummary(
-  savingsGoalId: number
+  savingsGoalId: number,
 ): Promise<SavingsSummary> {
   const goal = await getSavingsGoalById(savingsGoalId);
 
@@ -108,18 +195,14 @@ export async function getSavingsSummary(
     throw new Error('ไม่พบเป้าหมายเงินออม');
   }
 
-  const contributions =
-    await getSavingsContributions(savingsGoalId);
+  const contributions = await getSavingsContributions(savingsGoalId);
 
   const totalSaved = contributions.reduce(
     (total, contribution) => total + contribution.amount,
-    0
+    0,
   );
 
-  const remainingAmount = Math.max(
-    goal.targetAmount - totalSaved,
-    0
-  );
+  const remainingAmount = Math.max(goal.targetAmount - totalSaved, 0);
 
   const progressPercentage =
     goal.targetAmount > 0
@@ -152,7 +235,7 @@ export async function getSavingsGoalsWithSummary(): Promise<
         ...goal,
         summary,
       };
-    })
+    }),
   );
 }
 
@@ -162,8 +245,5 @@ export async function getSavingsGoalsWithSummary(): Promise<
 export async function getTotalSavings(): Promise<number> {
   const goals = await getSavingsGoalsWithSummary();
 
-  return goals.reduce(
-    (total, goal) => total + goal.summary.totalSaved,
-    0
-  );
+  return goals.reduce((total, goal) => total + goal.summary.totalSaved, 0);
 }

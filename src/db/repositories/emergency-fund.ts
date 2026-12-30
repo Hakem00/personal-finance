@@ -1,4 +1,3 @@
-
 import {
   addRecord,
   getAllRecords,
@@ -14,10 +13,12 @@ import type {
 } from "../schema";
 
 export interface CreateEmergencyFundInput {
+  name?: string;
   targetAmount: number;
 }
 
 export interface UpdateEmergencyFundInput {
+  name?: string;
   targetAmount?: number;
 }
 
@@ -35,16 +36,31 @@ function validateTargetAmount(amount: number): void {
   }
 }
 
+function normalizeFundName(name?: string): string {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  return trimmed || "กองทุนฉุกเฉินหลัก";
+}
+
 /**
- * Get the single emergency fund.
+ * Get all emergency fund topics.
  */
-export async function getEmergencyFund(): Promise<
-  EmergencyFundRecord | undefined
+export async function getAllEmergencyFunds(): Promise<
+  EmergencyFundRecord[]
 > {
   const funds = await getAllRecords<EmergencyFundRecord>(
     "emergencyFund",
   );
 
+  return funds.sort((a, b) => (a.id ?? 0) - (b.id ?? 0));
+}
+
+/**
+ * Get the first emergency fund (retained for compatibility).
+ */
+export async function getEmergencyFund(): Promise<
+  EmergencyFundRecord | undefined
+> {
+  const funds = await getAllEmergencyFunds();
   return funds[0];
 }
 
@@ -60,25 +76,17 @@ export async function getEmergencyFundById(
 }
 
 /**
- * Create the single emergency fund.
- * Multiple emergency fund records are not allowed.
+ * Create an emergency fund topic (supports multiple topics).
  */
 export async function createEmergencyFund(
   input: CreateEmergencyFundInput,
 ): Promise<number> {
   validateTargetAmount(input.targetAmount);
 
-  const existing = await getEmergencyFund();
-
-  if (existing) {
-    throw new Error(
-      "An emergency fund already exists. Update the existing fund instead.",
-    );
-  }
-
   const now = new Date().toISOString();
 
   const record: Omit<EmergencyFundRecord, "id"> = {
+    name: normalizeFundName(input.name),
     targetAmount: input.targetAmount,
     createdAt: now,
     updatedAt: now,
@@ -90,7 +98,7 @@ export async function createEmergencyFund(
 }
 
 /**
- * Update the emergency fund target.
+ * Update an emergency fund topic name and/or target.
  */
 export async function updateEmergencyFund(
   id: number,
@@ -112,8 +120,14 @@ export async function updateEmergencyFund(
 
   validateTargetAmount(targetAmount);
 
+  const name =
+    input.name === undefined
+      ? existing.name ?? "กองทุนฉุกเฉินหลัก"
+      : normalizeFundName(input.name);
+
   const updatedRecord: EmergencyFundRecord = {
     ...existing,
+    name,
     targetAmount,
     updatedAt: new Date().toISOString(),
   };
@@ -124,7 +138,7 @@ export async function updateEmergencyFund(
 }
 
 /**
- * Delete the emergency fund and its transactions.
+ * Delete an emergency fund topic and its transactions.
  * Both stores are updated in one database transaction.
  */
 export async function deleteEmergencyFund(

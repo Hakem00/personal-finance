@@ -165,10 +165,6 @@ export default function TransactionDescriptionsScreen() {
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Pressable onPress={handleBack} style={styles.backButton}>
-          <Text style={styles.backText}>‹ กลับไปหน้าการเงิน</Text>
-        </Pressable>
-
         <Text style={styles.eyebrow}>PERSONAL FINANCE</Text>
         <Text style={styles.title}>คำอธิบายธุรกรรม</Text>
         <Text style={styles.subtitle}>
@@ -413,7 +409,7 @@ const styles = StyleSheet.create({
     maxWidth: 900,
     alignSelf: 'center',
     padding: 20,
-    paddingTop: 24,
+    paddingTop: '10%',
     paddingBottom: 100,
   },
   backButton: {

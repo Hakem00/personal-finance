@@ -13,6 +13,8 @@ import {
   View,
 } from 'react-native';
 
+import { SyncTransactionToggle } from '../../../src/components/SyncTransactionToggle';
+import { hasLinkedTransaction } from '../../../src/services/transaction-links';
 import {
   addSavingsContribution,
   editSavingsContribution,
@@ -150,6 +152,7 @@ export default function SavingsGoalDetailScreen() {
   const [amount, setAmount] = useState('');
   const [contributedAt, setContributedAt] = useState(getToday());
   const [note, setNote] = useState('');
+  const [syncToTransactions, setSyncToTransactions] = useState(true);
 
   const [deleteTarget, setDeleteTarget] =
     useState<SavingsContribution | null>(null);
@@ -211,6 +214,7 @@ export default function SavingsGoalDetailScreen() {
     setAmount('');
     setContributedAt(getToday());
     setNote('');
+    setSyncToTransactions(true);
     setModalError(null);
     setModalVisible(true);
   }
@@ -220,8 +224,15 @@ export default function SavingsGoalDetailScreen() {
     setAmount((item.amount / 100).toFixed(2));
     setContributedAt(toDateInput(item.contributedAt));
     setNote(item.note ?? '');
+    setSyncToTransactions(false);
     setModalError(null);
     setModalVisible(true);
+
+    if (item.id != null) {
+      void hasLinkedTransaction('savings_contribution', item.id)
+        .then((linked) => setSyncToTransactions(linked))
+        .catch(() => {});
+    }
   }
 
   async function handleSave() {
@@ -250,12 +261,17 @@ export default function SavingsGoalDetailScreen() {
       };
 
       if (editingItem?.id != null) {
-        await editSavingsContribution(editingItem.id, payload);
-      } else {
-        await addSavingsContribution({
-          savingsGoalId: goalId,
-          ...payload,
+        await editSavingsContribution(editingItem.id, payload, {
+          syncToTransactions,
         });
+      } else {
+        await addSavingsContribution(
+          {
+            savingsGoalId: goalId,
+            ...payload,
+          },
+          { syncToTransactions },
+        );
       }
 
       setModalVisible(false);
@@ -330,10 +346,6 @@ export default function SavingsGoalDetailScreen() {
           />
         }
       >
-        <Pressable onPress={() => router.navigate('/savings' as never)}>
-          <Text style={styles.backText}>‹ กลับไปหน้าเป้าหมายเงินออม</Text>
-        </Pressable>
-
         <View style={styles.titleRow}>
           <Text style={styles.heading}>{goal.name}</Text>
           <View
@@ -584,6 +596,13 @@ export default function SavingsGoalDetailScreen() {
                 style={[styles.input, styles.noteInput]}
               />
 
+              <SyncTransactionToggle
+                value={syncToTransactions}
+                onChange={setSyncToTransactions}
+                disabled={saving}
+                hint="บันทึกยอดฝากออมนี้เป็นรายจ่ายในหน้ารายรับ-รายจ่าย (ปิดได้หากบันทึกยอดเก่า)"
+              />
+
               {!!modalError && (
                 <Text style={styles.modalErrorText}>{modalError}</Text>
               )}
@@ -669,6 +688,7 @@ const styles = StyleSheet.create({
     maxWidth: 850,
     alignSelf: 'center',
     padding: 20,
+    paddingTop: '10%',
     paddingBottom: 56,
   },
   center: {

@@ -39,7 +39,7 @@ export default function Root({ children }: PropsWithChildren) {
         <link
           rel="apple-touch-icon"
           sizes="192x192"
-          href="/personal-finance/icons/icon-192.png"
+          href="/personal-finance/icons/icon-192.png?v=4"
         />
 
         <script
@@ -88,22 +88,76 @@ export default function Root({ children }: PropsWithChildren) {
         <script
           dangerouslySetInnerHTML={{
             __html: `
-              if ('serviceWorker' in navigator) {
-                window.addEventListener('load', () => {
-                  navigator.serviceWorker.register(
-                    '/personal-finance/service-worker.js',
-                    {
-                      scope: '/personal-finance/',
-                      updateViaCache: 'none'
-                    }
-                  ).catch((error) => {
-                    console.error(
-                      'Service Worker registration failed:',
-                      error
-                    );
-                  });
+              (function () {
+                var RELOAD_KEY = 'pfn_chunk_reload_at';
+                function triggerSafeReload() {
+                  try {
+                    var last = Number(sessionStorage.getItem(RELOAD_KEY) || '0');
+                    var now = Date.now();
+                    if (now - last < 15000) return;
+                    sessionStorage.setItem(RELOAD_KEY, String(now));
+                  } catch (e) {}
+                  window.location.reload();
+                }
+
+                function isStaleChunkMessage(msg) {
+                  if (!msg) return false;
+                  var text = String(msg);
+                  return (
+                    text.indexOf('AsyncRequireError') !== -1 ||
+                    text.indexOf('ChunkLoadError') !== -1 ||
+                    text.indexOf('Loading module') !== -1 ||
+                    text.indexOf('Loading chunk') !== -1
+                  );
+                }
+
+                window.addEventListener('unhandledrejection', function (event) {
+                  var reason = event && event.reason;
+                  var msg = reason && (reason.message || reason.name || reason);
+                  if (isStaleChunkMessage(msg)) {
+                    triggerSafeReload();
+                  }
                 });
-              }
+
+                window.addEventListener('error', function (event) {
+                  var msg =
+                    (event && event.message) ||
+                    (event && event.error && event.error.message);
+                  if (isStaleChunkMessage(msg)) {
+                    triggerSafeReload();
+                  }
+                });
+
+                if ('serviceWorker' in navigator) {
+                  var hadController = Boolean(navigator.serviceWorker.controller);
+                  navigator.serviceWorker.addEventListener(
+                    'controllerchange',
+                    function () {
+                      if (hadController) {
+                        triggerSafeReload();
+                      }
+                      hadController = true;
+                    }
+                  );
+
+                  window.addEventListener('load', function () {
+                    navigator.serviceWorker
+                      .register('/personal-finance/service-worker.js', {
+                        scope: '/personal-finance/',
+                        updateViaCache: 'none',
+                      })
+                      .then(function (reg) {
+                        reg.update().catch(function () {});
+                      })
+                      .catch(function (error) {
+                        console.error(
+                          'Service Worker registration failed:',
+                          error
+                        );
+                      });
+                  });
+                }
+              })();
             `,
           }}
         />

@@ -184,6 +184,9 @@ export async function runDataIntegrityAudit(): Promise<DataAuditReport> {
       case 'liabilityPayment':
         ownerExists = liabilityPaymentIds.has(att.ownerId);
         break;
+      case 'investment':
+        ownerExists = investmentIds.has(att.ownerId);
+        break;
       default:
         ownerExists = false;
     }
@@ -233,6 +236,53 @@ export async function runDataIntegrityAudit(): Promise<DataAuditReport> {
     }
   }
 
+  const investmentContributionIds = new Set(
+    investmentContributions
+      .map((item) => item.id)
+      .filter((id): id is number => id !== undefined),
+  );
+  const investmentRoundIds = new Set(
+    investmentBusinessRounds
+      .map((item) => item.id)
+      .filter((id): id is number => id !== undefined),
+  );
+  const savingsContributionIds = new Set(
+    savingsContributions
+      .map((item) => item.id)
+      .filter((id): id is number => id !== undefined),
+  );
+  const emergencyFundTxIds = new Set(
+    emergencyFundTransactions
+      .map((item) => item.id)
+      .filter((id): id is number => id !== undefined),
+  );
+
+  for (const tx of transactions) {
+    if (!tx.sourceType || tx.sourceId == null) continue;
+    let sourceExists = true;
+    switch (tx.sourceType) {
+      case 'lending_principal':
+        sourceExists = liabilityIds.has(tx.sourceId);
+        break;
+      case 'liability_payment':
+        sourceExists = liabilityPaymentIds.has(tx.sourceId);
+        break;
+      case 'investment_contribution':
+        sourceExists = investmentContributionIds.has(tx.sourceId);
+        break;
+      case 'investment_business_round':
+        sourceExists = investmentRoundIds.has(tx.sourceId);
+        break;
+      case 'savings_contribution':
+        sourceExists = savingsContributionIds.has(tx.sourceId);
+        break;
+      case 'emergency_fund':
+        sourceExists = emergencyFundTxIds.has(tx.sourceId);
+        break;
+    }
+    if (!sourceExists) orphanChildRecordsCount += 1;
+  }
+
   // 4. Dangling soft references (safe to null out without deleting user records)
   let danglingReferenceCount = 0;
   for (const tx of transactions) {
@@ -267,14 +317,24 @@ export async function runDataIntegrityAudit(): Promise<DataAuditReport> {
     if (!isPositiveSatang(tx.amount)) invalidMonetaryCount += 1;
   }
   for (const item of liabilities) {
-    if (!isPositiveSatang(item.initialAmount)) invalidMonetaryCount += 1;
+    if (
+      !isPositiveSatang(item.initialAmount) ||
+      !isNullablePositiveSatang(item.principalAmount)
+    ) {
+      invalidMonetaryCount += 1;
+    }
   }
   for (const item of liabilityPayments) {
     if (!isPositiveSatang(item.amount)) invalidMonetaryCount += 1;
   }
   for (const item of investmentContributions) {
+    const entryType = item.entryType ?? 'principal';
+    const amountValid =
+      entryType === 'principal'
+        ? isPositiveSatang(item.amount)
+        : isNonNegativeSatang(item.amount);
     if (
-      !isPositiveSatang(item.amount) ||
+      !amountValid ||
       !isNullablePositiveSatang(item.saleAmount) ||
       !isNonNegativeSatang(item.otherExpenses)
     ) {

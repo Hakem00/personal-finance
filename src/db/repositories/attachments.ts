@@ -53,6 +53,7 @@ function validateOwnerType(
     "note",
     "diary",
     "liabilityPayment",
+    "investment",
   ];
 
   if (!validTypes.includes(ownerType as AttachmentOwnerType)) {

@@ -24,9 +24,16 @@ const MIME_TYPES = {
 };
 
 http.createServer((req, res) => {
-  const pathname = decodeURIComponent(
-    new URL(req.url, 'http://localhost').pathname
-  );
+  let pathname = '/';
+  try {
+    pathname = decodeURIComponent(
+      new URL(req.url, 'http://localhost').pathname
+    );
+  } catch {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
 
   const filePath = path.resolve(ROOT, `.${pathname}`);
 
@@ -70,7 +77,7 @@ http.createServer((req, res) => {
 
   res.writeHead(200, {
     'Content-Type': contentType,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': 'no-store, no-cache, must-revalidate',
   });
 
   fs.createReadStream(target).pipe(res);
