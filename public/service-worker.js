@@ -1,13 +1,13 @@
 const BASE_PATH = '/personal-finance/';
 const CACHE_PREFIX = 'pfn-pwa-';
-const CACHE_NAME = `${CACHE_PREFIX}v23`;
+const CACHE_NAME = `${CACHE_PREFIX}v24`;
 
 const APP_SHELL = [
   BASE_PATH,
   `${BASE_PATH}index.html`,
-  `${BASE_PATH}manifest.webmanifest`,
-  `${BASE_PATH}icons/icon-192.png`,
-  `${BASE_PATH}icons/icon-512.png`,
+  `${BASE_PATH}manifest.webmanifest?v=5`,
+  `${BASE_PATH}icons/icon-192-v5.png`,
+  `${BASE_PATH}icons/icon-512-v5.png`,
   `${BASE_PATH}transactions`,
   `${BASE_PATH}finance`,
   `${BASE_PATH}life-notes`,
@@ -149,7 +149,27 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Other same-origin resources (e.g. manifest.webmanifest): Stale-While-Revalidate.
+  // Always fetch fresh manifest when online so PWA icons and metadata update immediately.
+  if (url.pathname === `${BASE_PATH}manifest.webmanifest`) {
+    event.respondWith(
+      fetch(request, { cache: 'no-cache' })
+        .then(async (response) => {
+          if (response.ok) {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(request, response.clone());
+          }
+          return response;
+        })
+        .catch(async () => {
+          const cache = await caches.open(CACHE_NAME);
+          const cached = await cache.match(request, { ignoreSearch: true });
+          return cached || new Response('', { status: 503 });
+        }),
+    );
+    return;
+  }
+
+  // Other same-origin resources: Stale-While-Revalidate.
   event.respondWith(
     caches.open(CACHE_NAME).then(async (cache) => {
       const cached = await cache.match(request);

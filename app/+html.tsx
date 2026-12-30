@@ -35,11 +35,20 @@ export default function Root({ children }: PropsWithChildren) {
         />
         <meta name="apple-mobile-web-app-title" content="Personal Finance" />
 
-        <link rel="manifest" href="/personal-finance/manifest.webmanifest" />
+        <link rel="manifest" href="/personal-finance/manifest.webmanifest?v=5" />
+        <link
+          rel="apple-touch-icon"
+          href="/personal-finance/icons/icon-192-v5.png"
+        />
         <link
           rel="apple-touch-icon"
           sizes="192x192"
-          href="/personal-finance/icons/icon-192.png?v=4"
+          href="/personal-finance/icons/icon-192-v5.png"
+        />
+        <link
+          rel="apple-touch-icon"
+          sizes="512x512"
+          href="/personal-finance/icons/icon-512-v5.png"
         />
 
         <script
